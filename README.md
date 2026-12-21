@@ -7,7 +7,7 @@
 StemLab splits a track into **Drums, Bass, Mid bass, Pads, Melody, Vocals and SFX**, detects the **BPM, key, scale and chords**, shows the **notes each stem plays on a piano**, writes **MIDI**, and exports **Ableton-ready** files. It runs entirely offline on your computer (the AI models download once).
 
 ## Download
-Go to the **[Releases page](../../releases/latest)** and download **`StemLab-v1.1-windows.zip`** or **`StemLab-v1.1-mac.zip`**.
+Download **[StemLab-v1.1-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.1-windows.zip)** or **[StemLab-v1.1-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.1-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
 Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
 ## Requirements
