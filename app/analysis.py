@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -12,8 +15,8 @@ import scipy.ndimage as ndi
 import soundfile as sf
 import mido
 
-from . import scales
-from .separation import STEMS, STEM_FILES, SILENT_DB, SUB_STEMS, BAND_SUB_IDS, VOCAL_SUBS, SUB_PARENT, present_stems
+from . import perf, scales
+from .separation import STEMS, LEGACY_STEMS, STEM_FILES, SILENT_DB, SUB_STEMS, BAND_SUB_IDS, VOCAL_SUBS, SUB_PARENT, present_stems
 
 ASR = 22050
 AHOP = 512
@@ -521,11 +524,14 @@ def transcriber_mode() -> str:
 BP_MIN_SHARE = 0.30     # Basic Pitch finding fewer than this share of the CQT transcriber's notes counts as a failed run
 
 
-def transcribe_stem(y22: np.ndarray, lo: int, hi: int, poly: int, warn=None, label: str = "a stem") -> tuple:
+def transcribe_stem(y22: np.ndarray, lo: int, hi: int, poly: int, warn=None, label: str = "a stem",
+                    default: str = "auto") -> tuple:
     """Raw note events for one pitched stem: Basic Pitch (ONNX) when available, else the CQT method (with a visible warning
     through `warn`). Returns (events, transcriber_id). refine_events() (onset snap, octave smoothing, ...) runs afterwards
     on either result."""
     mode = transcriber_mode()
+    if mode == "auto":
+        mode = default                      # "cqt" = the fast path (Fast quality / over the time budget)
     cqt = lambda: transcribe(_cqt_mag(y22), lo, hi, poly)
     if mode != "cqt":
         try:
@@ -1095,8 +1101,8 @@ def waveform_peaks(y: np.ndarray, n: int = 1000) -> List[List[float]]:
     return out
 
 
-EMPTY_DB = -45.0          # stems quieter than this (RMS dBFS) ...
-EMPTY_MIX_SHARE = 0.01    # ... or carrying less than this share of the summed stem energy are "empty in this track"
+QUIET_DB = -45.0          # stems quieter than this (RMS dBFS) ...
+QUIET_MIX_SHARE = 0.01    # ... or carrying less than this share of the summed stem energy get a "quiet" badge (no notes)
 SUB_HEAVY_HZ = 120.0
 SUB_HEAVY_SHARE = 0.80
 
@@ -1110,54 +1116,49 @@ def sub_share(y: np.ndarray, sr: int = 44100) -> float:
     return float(spec[f < SUB_HEAVY_HZ].sum() / tot) if tot > 0 else 0.0
 
 
-def sub_stem_entries(stem_dir: Optional[Path], sub_levels: Optional[dict] = None, band_default: bool = True) -> list:
-    """Nested rows under a stem (drum parts under Drums, Lead / Backing under Vocals): whatever part files exist on disk."""
+def sub_stem_entries(stem_dir: Optional[Path], sub_levels: Optional[dict] = None) -> list:
+    """Nested rows under a stem (drum parts under Drums, Lead / Backing under Vocals): whatever part files exist on disk
+    (they are made on demand, by the Split buttons)."""
     subs = []
-    have_dir = stem_dir is not None and (stem_dir / "drums").is_dir()
     for sid, label in list(SUB_STEMS) + list(VOCAL_SUBS):
         parent = SUB_PARENT[sid]
         f = stem_dir / parent / f"{sid}.wav" if stem_dir is not None else None
-        exists = bool(f and f.exists())
-        if parent == "drums":
-            if have_dir and not exists:
-                continue                                # the drum-parts method did not produce this part (band split: no toms / cymbals)
-            if not have_dir and sid not in BAND_SUB_IDS:
-                continue
-        elif not exists:
+        if not (f and f.exists()):
             continue
-        peaks, db = [], (sub_levels or {}).get(f"sub_{sid}")
-        if exists:
-            d, _ = sf.read(str(f), dtype="float32", always_2d=True)
-            peaks = waveform_peaks(d.T, 600)
-            if db is None:
-                db = 20 * np.log10(float(np.sqrt(np.mean(d.astype(np.float64) ** 2) + 1e-20)) + 1e-12)
+        d, _ = sf.read(str(f), dtype="float32", always_2d=True)
+        db = (sub_levels or {}).get(f"sub_{sid}")
+        if db is None:
+            db = 20 * np.log10(float(np.sqrt(np.mean(np.square(d, dtype=np.float64)) + 1e-20)) + 1e-12)
         subs.append({"id": sid, "label": label, "parent": parent, "file": f"{parent}/{sid}.wav", "color": STEM_COLORS[parent],
-                     "peaks": peaks, "rms_db": round(float(db if db is not None else -99), 1)})
+                     "peaks": waveform_peaks(d.T, 600), "rms_db": round(float(db), 1)})
     return subs
+
+
+def stem_row(sid: str, y: np.ndarray, level: float) -> dict:
+    """UI row of one stem (needs only that stem in memory)."""
+    return {"id": sid, "label": dict(STEMS)[sid], "file": STEM_FILES[sid], "color": STEM_COLORS[sid],
+            "rms_db": round(float(level), 1), "sub_share": sub_share(y), "peaks": waveform_peaks(y), "pending": True,
+            "_energy": float(np.mean(np.square(y), dtype=np.float64)), "_level": float(level)}
+
+
+def finish_rows(rows: List[dict], duration: float, stem_dir: Optional[Path] = None, sub_levels: Optional[dict] = None) -> dict:
+    """Numbering (fixed) and the quiet / sub-heavy flags, once every stem's energy is known."""
+    tot = sum(r["_energy"] for r in rows) or 1e-20
+    for k, r in enumerate(rows):
+        share = r.pop("_energy") / tot
+        quiet = bool(r.pop("_level") < QUIET_DB or share < QUIET_MIX_SHARE)
+        r.update({"quiet": quiet, "mix_share": round(share, 4), "index": k + 1,
+                  "sub_heavy": bool(not quiet and r.pop("sub_share") > SUB_HEAVY_SHARE)})
+        r.pop("sub_share", None)
+    return {"duration": round(duration, 2), "stems": rows, "sub_stems": sub_stem_entries(stem_dir, sub_levels)}
 
 
 def base_stem_reports(stems: Dict[str, np.ndarray], levels: Dict[str, float], sub_levels: Optional[dict] = None,
                       stem_dir: Optional[Path] = None) -> dict:
-    """What the UI needs as soon as separation is finished (before any analysis). Only stems that exist are listed
-    (the Quick engine has no guitar / piano); stems that are empty in this track are flagged and numbered after the others."""
-    present = present_stems(stems)
-    en = {sid: float(np.mean(np.square(stems[sid], dtype=np.float64))) for sid, _ in present}
-    tot_en = sum(en.values()) or 1e-20
-    from . import perf
-
-    def row(item):
-        sid, label = item
-        share = en[sid] / tot_en
-        empty = bool(levels[sid] < EMPTY_DB or share < EMPTY_MIX_SHARE)
-        return {"id": sid, "label": label, "file": STEM_FILES[sid], "color": STEM_COLORS[sid],
-                "rms_db": round(float(levels[sid]), 1), "empty": empty, "mix_share": round(share, 4),
-                "sub_heavy": bool(not empty and sub_share(stems[sid]) > SUB_HEAVY_SHARE),
-                "peaks": waveform_peaks(stems[sid]), "pending": True}
-    rows = perf.pmap(row, present)
-    for k, r in enumerate([r for r in rows if not r["empty"]] + [r for r in rows if r["empty"]]):
-        r["index"] = k + 1                                    # dynamic numbering: tracks that are really there come first
-    return {"duration": round(stems["drums"].shape[1] / 44100, 2), "stems": rows,
-            "sub_stems": sub_stem_entries(stem_dir, sub_levels)}
+    """What the UI needs as soon as separation is finished (before any analysis). All 8 stems are always listed;
+    quiet ones are flagged, never hidden."""
+    rows = [stem_row(sid, stems[sid], levels[sid]) for sid, _ in present_stems(stems)]
+    return finish_rows(rows, stems["drums"].shape[-1] / 44100, stem_dir, sub_levels)
 
 
 def _write_json(path: Path, obj) -> None:
@@ -1165,13 +1166,21 @@ def _write_json(path: Path, obj) -> None:
     write_json(path, obj)
 
 
+TIME_BUDGET_S = 180.0            # the whole job should be done within this
+BP_SPEED_GUESS = 0.08            # Basic Pitch, seconds of work per second of audio, until the first stem has been timed
+FAST_NOTES_MSG = "Fast notes used to stay under 3 minutes."
+
+
 def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str, float], job_dir: Path,
-                progress, engine: str, warnings: List[str], title: str, on_info=None, base: Optional[dict] = None) -> dict:
-    """Runs all analyses; report.json is rewritten after every step (complete=false) so the UI can fill in live."""
-    duration = mix.shape[1] / 44100
+                progress, engine: str, warnings: List[str], title: str, on_info=None, base: Optional[dict] = None,
+                transcriber: str = "auto", deadline: Optional[float] = None, early: Optional[dict] = None) -> dict:
+    """Runs all analyses; report.json is rewritten after every step (complete=false) so the UI can fill in live.
+    `stems` / `mix` may already be mono 22.05 kHz (mark22) - then `base` must be given (low-memory worker).
+    `transcriber` "cqt" is the fast path; `deadline` (time.time()) switches Basic Pitch back to it when it would not fit."""
     base = base or base_stem_reports(stems, levels)
-    report = {"title": title, "duration": round(duration, 2), "engine": engine, "warnings": warnings,
-              "complete": False, "stems": [dict(r) for r in base["stems"]]}
+    duration = base["duration"]
+    report = {"title": title, "duration": duration, "engine": engine, "warnings": warnings,
+              "complete": False, "stems": [dict(r) for r in base["stems"]], **(early or {})}
     rp = job_dir / "report.json"
     warn_once = lambda m: warnings.append(m) if m not in warnings else None
 
@@ -1179,19 +1188,39 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
         _write_json(rp, report)
 
     flush()
-    from . import perf
     # one resample per stem (in threads), shared by every stage below
     names = [r["id"] for r in base["stems"]]
-    y22 = dict(zip(names + ["mix"], perf.pmap(lambda a: mark22(_mono22(a)), [stems[k] for k in names] + [mix])))
-    empty_ids = {r["id"] for r in base["stems"] if r["empty"]}
+    low = perf.low_memory()
+    signals = [stems[k] for k in names] + [mix]
+    mm = [mark22(_mono22(a)) for a in signals] if low else perf.pmap(lambda a: mark22(_mono22(a)), signals)
+    y22 = dict(zip(names + ["mix"], mm))
+    quiet_ids = {r["id"] for r in base["stems"] if r["quiet"]}
     zero22 = mark22(np.zeros_like(y22["bass"]))
-    pick22 = lambda k: zero22 if k in empty_ids else y22[k]
+    pick22 = lambda k: zero22 if k in quiet_ids else y22[k]
+    workers = 2 if low else perf.physical_cores()
+    pitched = [sid for sid in names if sid != "drums" and sid not in quiet_ids]
+    bp_times: List[float] = []
+    lock = threading.Lock()
+    left = [len(pitched)]
 
     # transcription of every pitched stem starts now, in parallel, while tempo / key / chords run on this thread
     def transcribe_one(sid: str):
         lo, hi, poly = STEM_RANGE[sid]
         label = dict(STEMS)[sid]
-        events, tr = transcribe_stem(y22[sid], lo, hi, poly, warn_once, label)
+        mode = transcriber
+        if deadline is not None and mode != "cqt" and transcriber_mode() == "auto":
+            with lock:
+                per = max(bp_times) if bp_times else duration * BP_SPEED_GUESS
+                need = per * np.ceil(left[0] / workers)
+            if time.time() + need > deadline:
+                mode = "cqt"
+                warn_once(FAST_NOTES_MSG)
+        t = time.time()
+        events, tr = transcribe_stem(y22[sid], lo, hi, poly, warn_once, label, mode)
+        with lock:
+            left[0] -= 1
+            if tr == "basic-pitch":
+                bp_times.append(time.time() - t)
         events = refine_events(events, y22[sid], poly, 1500.0 if sid in ("bass", "midbass") else None)
         return events, tr
 
@@ -1199,10 +1228,11 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
     progress(0.0, "Analyzing tempo")
     f_energy = perf.stem_pool().submit(analyze_energy, y22["mix"])
     harm22 = mark22(sum(pick22(k) for k in names if k != "drums"
-                        ) if len(empty_ids) < len(stems) - 1 else sum(y22[k] for k in names if k != "drums"))
+                        ) if len(quiet_ids) < len(names) - 1 else sum(y22[k] for k in names if k != "drums"))
     f_key = perf.stem_pool().submit(analyze_key, harm22)
-    futs = {sid: perf.stem_pool().submit(transcribe_one, sid)
-            for sid in names if sid != "drums" and sid not in empty_ids}
+    notes_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="stemlab-notes")
+    futs = {sid: notes_pool.submit(transcribe_one, sid) for sid in pitched}
+    notes_pool.shutdown(wait=False)
     tempo = analyze_tempo(y22["drums"], y22["mix"], levels["drums"])
     bpm = tempo["bpm"]
     bpm_x = tempo.get("bpm_exact") or bpm                  # exact tempo of the fitted grid: used for MIDI tick conversion
@@ -1245,8 +1275,8 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
         rep = report["stems"][i]
         rep.update({"peaks": base["stems"][i]["peaks"], "midi": None, "events": []})
         if sid == "drums":
-            rep.update(analyze_drums(stems[sid], duration, sub_kick) if not rep["empty"] else {"kind": "drums", "hits": 0})
-        elif rep["empty"]:
+            rep.update(analyze_drums(stems[sid], duration, sub_kick) if not rep["quiet"] else {"kind": "drums", "hits": 0})
+        elif rep["quiet"]:
             rep.update({"kind": "pitched", "pitch_classes": [], "used_notes": [], "notes": [], "in_key": {},
                         "stem_key": None})
         else:
@@ -1267,7 +1297,7 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
     try:
         g = tempo.get("grid") or {}
         bar_s = float(g.get("period", 0.5)) * int(g.get("beats_per_bar", 4) or 4)
-        sc = scales.detect_scale(scale_events, {r["id"]: r.get("rms_db") for r in base["stems"] if not r["empty"]}, chords,
+        sc = scales.detect_scale(scale_events, {r["id"]: r.get("rms_db") for r in base["stems"] if not r["quiet"]}, chords,
                                  chords.get("bass_pcs"), bar_s=bar_s if 0.5 < bar_s < 8 else 2.0, key=key)
         if sc:
             report["scale"] = sc

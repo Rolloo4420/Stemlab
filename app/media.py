@@ -1,9 +1,11 @@
 """ffmpeg helpers: decoding of any input format, MP3 encoding. Uses the imageio-ffmpeg bundled binary."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -46,9 +48,9 @@ def encode_preview(wav_path: Path, mp3_path: Path, bitrate: str = "192k") -> Non
     """Small MP3 for in-browser playback (192 kbps CBR, ~1.4 MB/min instead of 15 MB/min for 24-bit WAV). Written through a temp
     name so a half-written file is never served. Downloads and exports always use the lossless WAV."""
     mp3_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = mp3_path.with_suffix(".tmp.mp3")
+    tmp = mp3_path.with_suffix(f".{os.getpid()}-{threading.get_ident()}.tmp.mp3")
     r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(wav_path), "-vn", "-ac", "2", "-ar", "44100",
                         "-c:a", "libmp3lame", "-b:a", bitrate, "-write_xing", "1", str(tmp)], capture_output=True, text=True)
     if r.returncode != 0 or not tmp.exists():
-        raise RuntimeError(f"preview encoding failed: {r.stderr.strip()[-300:]}")
+        raise RuntimeError(f"preview encoding failed (ffmpeg exit {r.returncode}, {wav_path}): {r.stderr.strip()[-300:]}")
     tmp.replace(mp3_path)

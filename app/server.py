@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from .ffsetup import ensure_ffmpeg
 ensure_ffmpeg()          # ffmpeg on PATH before audio-separator / pydub are ever imported
 from .fsutil import read_json, write_json
-from . import als, analysis, eta, media, perf, pitch, scales, separation
+from . import als, analysis, eta, jobrunner, media, perf, pitch, scales, separation
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
@@ -37,6 +37,10 @@ WORKSPACE.mkdir(parents=True, exist_ok=True)
 
 ID_RE = re.compile(r"^[0-9a-f]{12}$")
 STEM_IDS = [s for s, _ in separation.STEMS]
+ALL_STEM_IDS = STEM_IDS + [s for s, _ in separation.LEGACY_STEMS]     # guitar / piano: only in jobs made before v1.3
+STEM_LABELS = dict(separation.STEMS + separation.LEGACY_STEMS)
+WORKER_HOOK: Optional[str] = None          # "module:function" run first inside each worker process (tests)
+HEAVY = threading.Lock()                   # one heavy worker process at a time (job or on-demand split)
 
 app = FastAPI(title="StemLab")
 
@@ -199,10 +203,8 @@ CANCEL: set = set()
 
 ESTIMATE_JOBS = {
     "quick": {"engine": "quick"},
-    "standard": {"engine": "demucs", "quality": "standard", "drum_parts": "band"},
-    "high": {"engine": "demucs", "quality": "high", "drum_parts": "band"},
-    "best": {"engine": "demucs", "quality": "best", "drum_parts": "band"},
-    "standard+ai_drums": {"engine": "demucs", "quality": "standard", "drum_parts": "auto"},
+    "fast": {"engine": "demucs", "quality": "fast"},
+    "high": {"engine": "demucs", "quality": "high"},
 }
 
 
@@ -289,89 +291,61 @@ def _audio_duration(path: Path) -> Optional[float]:
         return None
 
 
-def _preview_path(d: Path, sid: str) -> Path:
-    if sid in SUB_IDS:
-        return d / "previews" / f"{separation.SUB_PARENT[sid]}_{sid}.mp3"
-    return d / "previews" / (Path(separation.STEM_FILES[sid]).stem + ".mp3")
-
-
 def make_previews(d: Path, ids: Optional[List[str]] = None) -> None:
-    """Compressed playback copies of the stems (previews/NN_id.mp3). Failures are not fatal: the player falls back to the WAV."""
-    out = d / "previews"
+    jobrunner.make_previews(d, list(ids or STEM_IDS))
 
-    def one(sid: str):
-        src = _stem_path(d, sid)
-        dst = _preview_path(d, sid)
-        out.mkdir(exist_ok=True)
-        if src.exists() and not dst.exists():
-            try:
-                media.encode_preview(src, dst)
-            except Exception:
-                traceback.print_exc()
-    perf.pmap(one, list(ids or STEM_IDS))
+
+def _clear_outputs(d: Path) -> None:
+    for sub_ in ("stems", "previews", "midi", "cache"):
+        shutil.rmtree(d / sub_, ignore_errors=True)
+    for f in ("stems.json", "report.json", "speed.json", "all_stems.zip"):
+        (d / f).unlink(missing_ok=True)
+
+
+def _run_job(job_id: str) -> None:
+    job = JOBS[job_id]
+    d = WORKSPACE / job_id
+    if job["status"] != "queued":                  # cancelled while it was waiting in the queue
+        return
+    job["status"], job["started"], job["stage"] = "running", time.time(), "Starting"
+    _save(job)
+    last_save = [0.0, None]
+
+    def on_state(st: dict) -> None:
+        if job_id in CANCEL:
+            st.pop("stage", None)
+        job.update(st)
+        key = (job.get("stems_ready"), job.get("cur_stage"), job.get("bpm"), job.get("key"))
+        if key != last_save[1] or time.time() - last_save[0] > 1.0:
+            last_save[:] = [time.time(), key]
+            _save(job)
+
+    final = jobrunner.run_in_worker("job", {"job": dict(job), "dir": str(d)}, on_state, lambda: job_id in CANCEL,
+                                    WORKER_HOOK)
+    job.update(final)
+    if job["status"] == "done":
+        record_stage_speeds(job, job.get("stage_secs") or {})
+    elif job["status"] == "cancelled":
+        job.update(stage="Cancelled", error=None, stems_ready=False)
+        _clear_outputs(d)
+    else:
+        job["stage"] = "Failed"
 
 
 def _worker() -> None:
     while True:
         job_id = Q.get()
-        job = JOBS[job_id]
-        d = WORKSPACE / job_id
-        if job["status"] == "cancelled":                  # cancelled while it was waiting in the queue
-            Q.task_done()
-            continue
-
-        def progress(p: float, stage: str) -> None:
-            if job_id in CANCEL:                           # cooperative cancel: checked at every chunk / stage update
-                raise separation.Cancelled()
-            job["progress"] = round(max(0.0, min(1.0, p)), 3)
-            job["stage"] = stage
-            eta.track(job, stage)
-
-        def warn(msg: str) -> None:
-            job["warnings"].append(msg)
-
         try:
-            job["status"], job["started"] = "running", time.time()
-            job["stage_secs"], job["cur_stage"], job["cur_t0"] = {}, "load", job["started"]
-            _save(job)
-            # separation owns 0..0.7 of the bar, analysis 0.7..1
-            levels, used, mix = separation.separate(
-                Path(job["input"]), d / "stems", job["engine"],
-                lambda p, s: progress(0.7 * p, s), warn, job.get("quality", "standard"), job.get("drum_parts", "auto"))
-            job["engine_used"] = used
-            job["drum_method"] = separation.LAST_INFO.get("drum_method")
-            job["vocal_model"] = separation.LAST_INFO.get("vocal_model")
-            job["device"] = separation.LAST_DEVICE if used == "demucs" else "cpu"
-            stems = analysis.load_stems(d / "stems")
-            sub_levels = {k: v for k, v in levels.items() if k.startswith("sub_")}
-            info = analysis.base_stem_reports(stems, levels, sub_levels, d / "stems")
-            info["sub_method"] = job["drum_method"]
-            write_json(d / "stems.json", info)
-            job["stage"] = "Making preview audio"
-            eta.track(job, job["stage"])
-            make_previews(d)                                     # small MP3s for the browser player (parallel ffmpeg)
-            _set(job, stems_ready=True)                         # stems are playable/downloadable from here on
-            progress(0.7, "Stems ready - analyzing")
-
-            def on_info(kv: dict) -> None:
-                job.update(kv)
-                _save(job)
-
-            analysis.analyze_job(mix, stems, levels, d, lambda p, s: progress(0.7 + 0.3 * p, s),
-                                 used, job["warnings"], job["name"], on_info, base=info)
-            job["status"], job["stage"], job["progress"] = "done", "Done", 1.0
-            record_stage_speeds(job, eta.finish(job))
-        except separation.Cancelled:
-            job["status"], job["stage"], job["error"], job["stems_ready"] = "cancelled", "Cancelled", None, False
-            shutil.rmtree(d / "stems", ignore_errors=True)
-            for f in ("stems.json", "report.json"):
-                (d / f).unlink(missing_ok=True)
+            with HEAVY:
+                if job_id in JOBS:
+                    _run_job(job_id)
         except Exception as e:
             traceback.print_exc()
-            job["status"], job["stage"], job["error"] = "error", "Failed", f"{type(e).__name__}: {e}"
+            JOBS[job_id].update(status="error", stage="Failed", error=f"{type(e).__name__}: {e}")
         finally:
             CANCEL.discard(job_id)
-            _save(job)
+            if job_id in JOBS:
+                _save(JOBS[job_id])
             Q.task_done()
 
 
@@ -384,18 +358,18 @@ def engines():
     from . import neural, bpitch
     return {"demucs": separation.demucs_available(), "quick": True, **separation.device_info(),
             "neural": neural.status(), "basic_pitch": bpitch.available(),
-            "platform": plat, "export_dir": str(export_root())}
+            "platform": plat, "export_dir": str(export_root()), "low_memory": perf.low_memory()}
 
 
 @app.post("/api/jobs")
 async def create_job(files: List[UploadFile] = File(default=[]), file: Optional[UploadFile] = File(default=None),
-                     engine: str = Form("demucs"), quality: str = Form("standard"),
+                     engine: str = Form("demucs"), quality: str = Form("fast"),
                      drum_parts: str = Form("band")):
     """One or more audio files (field `files`, or a single `file`): one queued job per file."""
     if engine not in ("demucs", "quick"):
         raise HTTPException(400, "engine must be 'demucs' or 'quick'")
     if quality not in separation.QUALITY:
-        raise HTTPException(400, "quality must be 'standard', 'high' or 'best'")
+        raise HTTPException(400, "quality must be 'fast' or 'high'")
     if drum_parts not in ("auto", "model", "band"):
         raise HTTPException(400, "drum_parts must be 'auto', 'model' or 'band'")
     uploads = list(files) + ([file] if file is not None else [])
@@ -460,6 +434,27 @@ def cancel_job(job_id: str):
         CANCEL.add(job_id)
         job["stage"] = "Cancelling…"
     return {"ok": True, "status": job["status"]}
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str):
+    """Run a failed job again, in Fast mode (the usual cure for running out of memory)."""
+    d = _job_dir(job_id)
+    job = _load_job(job_id)
+    if job.get("status") not in ("error", "cancelled"):
+        raise HTTPException(409, "Only a failed or cancelled job can be retried")
+    if not job.get("input") or not Path(job["input"]).exists():
+        raise HTTPException(404, "The original file is gone - upload it again")
+    _clear_outputs(d)
+    if job.get("quality") != "fast":
+        job["quality"] = "fast"
+    job.update(status="queued", stage="Queued", progress=0.0, error=None, warnings=[], stems_ready=False, engine_used=None,
+               created=time.time(), stage_secs={}, cur_stage=None, cur_t0=None, started=None)
+    with JOBS_LOCK:
+        JOBS[job_id] = job
+    _save(job)
+    Q.put(job_id)
+    return _public(job, with_report=False)
 
 
 @app.get("/api/jobs/{job_id}/original.wav")
@@ -551,32 +546,28 @@ SUB_IDS = [sid for sid, _ in separation.ALL_SUBS]      # drum parts + lead / bac
 
 
 def _default_export_ids(d: Path) -> List[str]:
-    """All stems except the ones flagged empty in this track (nothing useful to drop into a DAW)."""
-    empty = set()
-    info = {}
+    """All stems of the job (quiet ones included). Older jobs: without the ones they flagged as empty."""
     try:
-        info = read_json(d / "stems.json")
-        empty = {st["id"] for st in info.get("stems", []) if st.get("empty")}
+        rows = read_json(d / "stems.json").get("stems", [])
+        return [st["id"] for st in rows if st["id"] in ALL_STEM_IDS and not st.get("empty")]
     except Exception:
-        pass
-    present = set(st["id"] for st in info.get("stems", [])) if info else set(STEM_IDS)
-    return [x for x in STEM_IDS if x not in empty and x in present]
+        return list(STEM_IDS)
 
 
 def _stem_id(name: str, allow_sub: bool = False) -> str:
     sid = re.sub(r"\.(wav|mp3|mid)$", "", name)
     sid = re.sub(r"^\d\d_", "", sid)
-    if sid not in STEM_IDS and not (allow_sub and sid in SUB_IDS):
+    if sid not in ALL_STEM_IDS and not (allow_sub and sid in SUB_IDS):
         raise HTTPException(404, "Unknown stem")
     return sid
 
 
 def _stem_path(d: Path, sid: str) -> Path:
-    return d / "stems" / (f"{separation.SUB_PARENT[sid]}/{sid}.wav" if sid in SUB_IDS else separation.STEM_FILES[sid])
+    return separation.stem_path(d, sid)
 
 
 def _index_map(d: Path) -> dict:
-    """Stem id -> the number shown in the app (dynamic: stems that are really in the track first). Falls back to the fixed order."""
+    """Stem id -> the number shown in the app (from stems.json, so older jobs keep theirs)."""
     try:
         return {st["id"]: st["index"] for st in read_json(d / "stems.json").get("stems", [])}
     except Exception:
@@ -585,20 +576,19 @@ def _index_map(d: Path) -> dict:
 
 def _label(d: Path, sid: str, idx: dict) -> str:
     """File label of a stem or part in exports: `04_pad`, `01_drums_kick`."""
-    if sid in STEM_IDS:
-        return f"{idx.get(sid, STEM_IDS.index(sid) + 1):02d}_{sid}"
+    if sid in ALL_STEM_IDS:
+        return f"{idx.get(sid, ALL_STEM_IDS.index(sid) + 1):02d}_{sid}"
     par = separation.SUB_PARENT[sid]
     return f"{idx.get(par, 1):02d}_{par}_{sid}"
 
 
 def _nice_name(sid: str, idx: dict) -> tuple:
     """(number, human label) of a stem or part for names like `04 Pad - track - 120bpm - Am.wav`."""
-    labels = dict(separation.STEMS)
-    if sid in STEM_IDS:
-        return idx.get(sid, STEM_IDS.index(sid) + 1), labels[sid]
+    if sid in ALL_STEM_IDS:
+        return idx.get(sid, ALL_STEM_IDS.index(sid) + 1), STEM_LABELS[sid]
     par = separation.SUB_PARENT[sid]
     sl = dict(separation.ALL_SUBS)[sid].split(" / ")[0].split(" (")[0]
-    return idx.get(par, 1), f"{labels[par]} {sl}"
+    return idx.get(par, 1), f"{STEM_LABELS[par]} {sl}"
 
 
 @app.get("/api/jobs/{job_id}/stems/{name}")
@@ -606,8 +596,10 @@ def get_stem(job_id: str, name: str):
     d = _job_dir(job_id)
     if name.endswith(".preview.mp3"):
         sid = _stem_id(name[:-len(".preview.mp3")], allow_sub=True)
-        mp = _preview_path(d, sid)
+        mp = separation.preview_path(d, sid)
         if not mp.exists():
+            if sid not in SUB_IDS and (JOBS.get(job_id) or {}).get("status") == "running":
+                raise HTTPException(404, "Preview is still being made")     # the player uses the WAV meanwhile
             if not _stem_path(d, sid).exists():
                 raise HTTPException(404, "Stem not ready")
             make_previews(d, [sid])                           # parts and jobs split before this version: made on first request, then cached
@@ -631,55 +623,48 @@ def get_stem(job_id: str, name: str):
     return FileResponse(p, media_type="audio/wav", filename=f"{track}_{sid}.wav")
 
 
-# ---- Vocals "Split" (lead / backing): on demand, own progress + cancel, cached on disk ----------------------------
-SPLITS: dict = {}                 # job_id -> {"status": running|done|error|cancelled, "progress", "stage", "method", "error", "warnings"}
+# ---- "Split drums" / "Split vocals": on demand only, own worker process, progress + cancel, cached on disk ------------
+SPLITS: dict = {}            # (job_id, part) -> {"status": running|done|error|cancelled, "progress", "stage", "method", ...}
 SPLIT_LOCK = threading.Lock()
 
 
-def _vocal_sub_info(d: Path) -> list:
-    return [x for x in analysis.sub_stem_entries(d / "stems") if x["parent"] == "vocals"]
+def _sub_info(d: Path, part: str) -> list:
+    return [x for x in analysis.sub_stem_entries(d / "stems") if x["parent"] == part]
 
 
-def _split_state(job_id: str, d: Path) -> dict:
-    st = SPLITS.get(job_id)
+def _split_state(job_id: str, d: Path, part: str) -> dict:
+    st = SPLITS.get((job_id, part))
     if st and st["status"] == "running":
         return dict(st)
-    meta = d / "stems" / "vocals" / "meta.json"
-    if (d / "stems" / "vocals" / "lead.wav").exists() and (d / "stems" / "vocals" / "backing.wav").exists():
+    parts = _sub_info(d, part)
+    if len(parts) >= 2:
         try:
-            method = read_json(meta).get("method")
+            method = read_json(d / "stems" / part / "meta.json").get("method")
         except Exception:
-            method = "approx"
-        return {"status": "done", "progress": 1.0, "stage": "Done", "method": method, "parts": _vocal_sub_info(d),
+            method = "band" if part == "drums" else "approx"
+        return {"status": "done", "progress": 1.0, "stage": "Done", "method": method, "parts": parts,
                 "warnings": (st or {}).get("warnings", [])}
     return dict(st) if st else {"status": "idle"}
 
 
-def _run_vocal_split(job_id: str, d: Path) -> None:
-    st = SPLITS[job_id]
-    cancel_key = "split:" + job_id
-
-    def progress(p: float, stage: str) -> None:
-        if cancel_key in CANCEL:
-            raise separation.Cancelled()
-        st["progress"], st["stage"] = round(max(0.0, min(1.0, p)), 3), stage
-
+def _run_split(job_id: str, d: Path, part: str, method: str) -> None:
+    st = SPLITS[(job_id, part)]
+    cancel_key = f"split:{part}:{job_id}"
     try:
-        import soundfile as sf
-        y, _ = sf.read(str(d / "stems" / separation.STEM_FILES["vocals"]), dtype="float32", always_2d=True)
-        parts, method = separation.vocal_parts(y.T, progress, lambda m: st["warnings"].append(m))
-        vd = d / "stems" / "vocals"
-        levels = separation.write_substems(parts, vd)
-        write_json(vd / "meta.json", {"method": method})
-        info = read_json(d / "stems.json")
-        info["sub_stems"] = [x for x in info.get("sub_stems", []) if x.get("parent") != "vocals"] + _vocal_sub_info(d)
-        info["vocal_split_method"] = method
-        write_json(d / "stems.json", info)
-        (d / "all_stems.zip").unlink(missing_ok=True)
-        st.update(status="done", progress=1.0, stage="Done", method=method, parts=_vocal_sub_info(d))
-    except separation.Cancelled:
-        shutil.rmtree(d / "stems" / "vocals", ignore_errors=True)
-        st.update(status="cancelled", stage="Cancelled")
+        if HEAVY.locked():
+            st["stage"] = "Waiting for the current job to finish"
+        while not HEAVY.acquire(timeout=0.3):
+            if cancel_key in CANCEL:
+                st.update(status="cancelled", stage="Cancelled")
+                return
+        try:
+            final = jobrunner.run_in_worker("split", {"dir": str(d), "part": part, "method": method}, st.update,
+                                            lambda: cancel_key in CANCEL, WORKER_HOOK)
+        finally:
+            HEAVY.release()
+        if final["status"] == "done":
+            final["parts"] = _sub_info(d, part)
+        st.update(final)
     except Exception as e:
         traceback.print_exc()
         st.update(status="error", stage="Failed", error=f"{type(e).__name__}: {e}")
@@ -687,32 +672,43 @@ def _run_vocal_split(job_id: str, d: Path) -> None:
         CANCEL.discard(cancel_key)
 
 
-@app.post("/api/jobs/{job_id}/split/vocals")
-def split_vocals(job_id: str):
+def _check_part(part: str) -> None:
+    if part not in ("drums", "vocals"):
+        raise HTTPException(404, "Only drums and vocals can be split further")
+
+
+@app.post("/api/jobs/{job_id}/split/{part}")
+def split_start(job_id: str, part: str, method: str = "band"):
+    _check_part(part)
     d = _job_dir(job_id)
+    if method not in ("band", "model", "auto"):
+        raise HTTPException(400, "method must be 'band' or 'model'")
     if not _load_job(job_id).get("stems_ready"):
         raise HTTPException(409, "Stems are not ready yet")
     with SPLIT_LOCK:
-        cur = _split_state(job_id, d)
-        if cur["status"] in ("running", "done"):
+        cur = _split_state(job_id, d, part)
+        redo = part == "drums" and method == "model" and cur.get("method") == "band"
+        if cur["status"] == "running" or (cur["status"] == "done" and not redo):
             return cur
-        SPLITS[job_id] = {"status": "running", "progress": 0.0, "stage": "Starting", "method": None, "warnings": []}
-        threading.Thread(target=_run_vocal_split, args=(job_id, d), daemon=True, name="stemlab-vsplit").start()
-    return dict(SPLITS[job_id])
+        SPLITS[(job_id, part)] = {"status": "running", "progress": 0.0, "stage": "Starting", "method": None, "warnings": []}
+        threading.Thread(target=_run_split, args=(job_id, d, part, method), daemon=True, name="stemlab-split").start()
+    return dict(SPLITS[(job_id, part)])
 
 
-@app.get("/api/jobs/{job_id}/split/vocals")
-def split_vocals_status(job_id: str):
-    return _split_state(job_id, _job_dir(job_id))
+@app.get("/api/jobs/{job_id}/split/{part}")
+def split_status(job_id: str, part: str):
+    _check_part(part)
+    return _split_state(job_id, _job_dir(job_id), part)
 
 
-@app.post("/api/jobs/{job_id}/split/vocals/cancel")
-def split_vocals_cancel(job_id: str):
+@app.post("/api/jobs/{job_id}/split/{part}/cancel")
+def split_cancel(job_id: str, part: str):
+    _check_part(part)
     _job_dir(job_id)
-    st = SPLITS.get(job_id)
+    st = SPLITS.get((job_id, part))
     if not st or st["status"] != "running":
         raise HTTPException(409, "No split is running")
-    CANCEL.add("split:" + job_id)
+    CANCEL.add(f"split:{part}:{job_id}")
     st["stage"] = "Cancelling…"
     return {"ok": True}
 
@@ -884,7 +880,7 @@ def export(job_id: str, stems: str = "", fmt: str = "wav", midi: int = 1, report
         raise HTTPException(400, "transpose must be between -12 and 12 semitones")
     ids = [x for x in stems.split(",") if x] or _default_export_ids(d)
     for x in ids:
-        if x not in STEM_IDS and x not in SUB_IDS:
+        if x not in ALL_STEM_IDS and x not in SUB_IDS:
             raise HTTPException(400, f"Unknown stem '{x}'")
     ctx = _export_ctx(d, transpose, bool(start_downbeat), quantize, quant_strength)
     work = Path(tempfile.mkdtemp(prefix="stemlab_export_"))
@@ -927,7 +923,7 @@ def export_als(job_id: str, stems: str = "", midi: int = 1, transpose: int = 0, 
         raise HTTPException(400, "transpose must be between -12 and 12 semitones")
     ids = [x for x in stems.split(",") if x] or _default_export_ids(d)
     for x in ids:
-        if x not in STEM_IDS and x not in SUB_IDS:
+        if x not in ALL_STEM_IDS and x not in SUB_IDS:
             raise HTTPException(400, f"Unknown stem '{x}'")
     ctx = _export_ctx(d, transpose, bool(start_downbeat), quantize, quant_strength)
     if not ctx["bpm"]:
@@ -935,7 +931,7 @@ def export_als(job_id: str, stems: str = "", midi: int = 1, transpose: int = 0, 
     bpm = float(ctx["bpm"])
     track = job.get("name", "track")
     proj = f"{_safe_name(track)} Project"
-    labels = dict(separation.STEMS)
+    labels = STEM_LABELS
     idx = _index_map(d)
     work = Path(tempfile.mkdtemp(prefix="stemlab_als_"))
     try:
@@ -1068,7 +1064,7 @@ def export_to_folder(job_id: str, req: FolderExport):
         raise HTTPException(400, "transpose must be between -12 and 12 semitones")
     ids = req.stems or _default_export_ids(d)
     for x in ids:
-        if x not in STEM_IDS and x not in SUB_IDS:
+        if x not in ALL_STEM_IDS and x not in SUB_IDS:
             raise HTTPException(400, f"Unknown stem '{x}'")
     track = job.get("name", "track")
     ctx = _export_ctx(d, req.transpose, req.start_downbeat, req.quantize, req.quant_strength)
@@ -1077,7 +1073,7 @@ def export_to_folder(job_id: str, req: FolderExport):
     key = _short_key((rep or {}).get("key") or {}, req.transpose, (rep or {}).get("scale"))
     dest = export_root() / _safe_name(track)
     dest.mkdir(parents=True, exist_ok=True)
-    labels = dict(separation.STEMS)
+    labels = STEM_LABELS
     idx = _index_map(d)
     work = Path(tempfile.mkdtemp(prefix="stemlab_export_"))
     written = []
@@ -1184,6 +1180,8 @@ def estimate(duration: float):
 def _warmup() -> None:
     """Pay the one-time costs (numba JIT of librosa's beat/onset code, onnxruntime session, FFT plans) while the user is still
     choosing a file, so the first real job does not spend ~4 s on them."""
+    if perf.low_memory():
+        return                              # jobs run in their own process: do not hold model memory in the server
     try:
         import numpy as np
         from . import bpitch

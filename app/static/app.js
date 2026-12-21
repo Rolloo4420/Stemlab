@@ -255,7 +255,7 @@ async function updateEstimates() {
   let j; try { j = await (await fetch('/api/estimate?duration=' + ref)).json(); } catch (e) { return; }
   if (seq !== estSeq) return;
   const suffix = total > 0 ? '' : ' per 3.5-min song';
-  document.querySelectorAll('#engine option, #quality option, #drumParts option').forEach((o) => {
+  document.querySelectorAll('#engine option, #quality option').forEach((o) => {
     if (!o.dataset.base) o.dataset.base = o.textContent.replace(/ · ~.*$/, '');
     const k = o.dataset.est, sec = j.seconds[k];
     o.textContent = sec ? `${o.dataset.base} · ${fmtEst(sec)}${suffix}` : o.dataset.base;
@@ -264,7 +264,7 @@ async function updateEstimates() {
 }
 function syncEngineUi() {
   const dem = $('engine').value === 'demucs';
-  $('quality').hidden = !dem; $('qualityLbl').hidden = !dem; $('drumParts').hidden = !dem; $('drumPartsLbl').hidden = !dem;
+  $('quality').hidden = !dem; $('qualityLbl').hidden = !dem;
 }
 $('engine').addEventListener('change', syncEngineUi);
 function updateDeviceChip(job) {
@@ -283,7 +283,7 @@ fetch('/api/engines').then((r) => r.json()).then((j) => {
     $('engineNote').textContent = 'Demucs downloads its model on first use (internet needed once). If anything fails it falls back to Quick with a warning.';
   }
   if (j.neural && !j.neural.package) {
-    $('engineNote').textContent += ' The AI drum-parts and RoFormer options need the optional audio-separator package (setup installs it); without it StemLab uses the frequency-band split and the standard vocals, with a warning.';
+    $('engineNote').textContent += ' The AI drum model and AI lead / backing split need the optional audio-separator package (setup installs it); without it StemLab uses a simpler split, with a warning.';
   }
   $('revealBtn').textContent = S.platform === 'mac' ? 'Open in Finder' : S.platform === 'win' ? 'Open in Explorer' : 'Open folder';
   syncEngineUi();
@@ -308,7 +308,7 @@ $('startBtn').addEventListener('click', async () => {
   $('startBtn').disabled = true;
   const fd = new FormData();
   S.files.forEach((f) => fd.append('files', f));
-  fd.append('engine', $('engine').value); fd.append('quality', $('quality').value); fd.append('drum_parts', $('drumParts').value);
+  fd.append('engine', $('engine').value); fd.append('quality', $('quality').value);
   try {
     const r = await fetch('/api/jobs', { method: 'POST', body: fd });
     if (!r.ok) { let m = await r.text(); try { m = JSON.parse(m).detail || m; } catch (e) { /* plain text */ } throw new Error(m); }
@@ -320,7 +320,17 @@ $('startBtn').addEventListener('click', async () => {
   } catch (e) { fin(false); showError('Upload failed: ' + e.message); toast('Upload failed: ' + e.message, 'err'); $('startBtn').disabled = !S.files.length; }
 });
 
-function showError(msg) { $('errorBox').hidden = false; $('errorBox').textContent = msg; }
+function showError(msg, retryId) {
+  const box = $('errorBox'); box.hidden = false; box.textContent = msg;
+  if (retryId) box.append(' ', h('button', { class: 'btn sm', type: 'button', id: 'retryBtn', text: 'Retry', title: 'Run this track again in Fast mode', onclick: () => retryJob(retryId) }));
+}
+async function retryJob(id) {
+  try {
+    const r = await fetch(`/api/jobs/${id}/retry`, { method: 'POST' });
+    if (!r.ok) { let m = await r.text(); try { m = JSON.parse(m).detail || m; } catch (e) { /* plain */ } throw new Error(m); }
+    $('errorBox').hidden = true; S.jobId = null; watchJob(id); loadRecent();
+  } catch (e) { showError('Could not retry: ' + e.message); }
+}
 function showWarnings(list) {
   const box = $('warnings'); box.textContent = '';
   (list || []).forEach((w) => box.append(h('div', { class: 'warn', text: '⚠ ' + w })));
@@ -385,7 +395,7 @@ function watchJob(id) {
     if (j.status === 'done' || j.status === 'error' || j.status === 'cancelled') {
       clearInterval(S.poll); $('progressBox').hidden = j.status === 'done' || j.status === 'cancelled';
       if (j.status === 'cancelled') { stopPlayback(); resetResults(); S.jobId = null; toast('Cancelled — ' + (j.filename || j.name), 'ok'); }
-      if (j.status === 'error') { showError('Job failed: ' + (j.error || 'unknown error')); toast('Job failed: ' + (j.error || 'unknown error'), 'err'); }
+      if (j.status === 'error') { showError('Job failed: ' + (j.error || 'unknown error'), id); toast('Job failed: ' + (j.error || 'unknown error'), 'err'); }
       else if (S.prevStatus && S.prevStatus !== 'done') toast('Done — ' + (j.filename || j.name) + ' is ready', 'ok', { label: 'Open in ' + FOLDER_APP[S.platform], fn: revealStems });
       loadRecent();
     }
@@ -421,6 +431,7 @@ function fillRecentRow(row, j) {
     j.energy ? h('span', { class: 'chip num', text: 'Energy ' + j.energy + '/10' }) : null,
     h('span', { class: 'st num st-' + j.status, text: st }),
     (j.status === 'running' || j.status === 'queued') ? h('button', { class: 'link', text: 'Cancel', title: 'Stop this job', onclick: (e) => { e.stopPropagation(); cancelJob(j.id); } }) : null,
+    j.status === 'error' ? h('button', { class: 'link retry', text: 'Retry', title: 'Run this track again in Fast mode', onclick: (e) => { e.stopPropagation(); retryJob(j.id); } }) : null,
     h('button', { class: 'link del', text: '✕', title: 'Delete job', 'aria-label': 'Delete ' + (j.filename || j.name), onclick: (e) => { e.stopPropagation(); deleteJob(j); } }),
   ].filter(Boolean));
 }
@@ -449,7 +460,7 @@ async function deleteJob(j) {
   loadRecent();
 }
 function openJob(j) {
-  if (j.status === 'error') { showError('Job ' + (j.filename || j.name) + ' failed: ' + (j.error || 'unknown error')); return; }
+  if (j.status === 'error') { showError('Job ' + (j.filename || j.name) + ' failed: ' + (j.error || 'unknown error'), j.id); return; }
   watchJob(j.id); renderRecent();
 }
 async function revealStems() {
@@ -478,11 +489,14 @@ function showStems(job) {
 
 function updateAnalysis() {
   const rep = S.report;
+  const fresh = (k, v) => { if (!v) return false; const sig = JSON.stringify(v); if (S.rendered[k] === sig) return false; S.rendered[k] = sig; return true; };
+  if (rep.tempo && !S.info) { $('results').hidden = false; $('emptyState').hidden = true; }
+  if (fresh('tempo', rep.tempo)) { renderTempoKey(); updateLoopUi(); }
+  if (fresh('scale', rep.scale)) renderScale();
+  if (fresh('key', rep.key)) { renderTempoKey(); updateExportKey(); }
+  if (fresh('energy', rep.energy)) renderTempoKey();
   if (!S.info) return;
-  if (rep.tempo && !S.rendered.tempo) { S.rendered.tempo = true; renderTempoKey(); updateLoopUi(); }
-  if (rep.scale && !S.rendered.scale) { S.rendered.scale = true; renderScale(); }
-  if (rep.key && !S.rendered.key) { S.rendered.key = true; renderTempoKey(); updateExportKey(); }
-  if (rep.chords && !S.rendered.chords) { S.rendered.chords = true; renderChords(); }
+  if (fresh('chords', rep.chords)) renderChords();
   rep.stems.forEach((st) => {
     if (!st.pending && !S.rendered['s_' + st.id]) { S.rendered['s_' + st.id] = true; fillStem(st); }
   });
@@ -755,8 +769,8 @@ function dragHandle(url, fname, tip) {
 }
 function renderStems(info) {
   const box = $('stems'); box.textContent = '';
-  const shown = info.stems.filter((st) => !st.empty), hidden = info.stems.filter((st) => st.empty);
-  shown.forEach((st) => {
+  info.stems.forEach((st) => {
+    const quiet = !!(st.quiet || st.empty);
     const ui = S.ui[st.id] = { mute: false, solo: false, vol: 1, mode: 'pc', piano: null, events: [], lastLive: '', peaks: st.peaks, stemId: st.id, seg: null, kids: null, split: false };
     const row = h('div', { class: 'stem panel', 'data-stem': st.id, style: '--c:var(--stem-' + st.id + ')' });
     const canvas = h('canvas');
@@ -777,6 +791,7 @@ function renderStems(info) {
     const lvl = clamp((st.rms_db + 60) / 60, 0, 1);
     const name = h('div', { class: 'stem-name', 'data-tip': STEM_HELP[st.id] || '' },
       h('span', { class: 'dot' }), h('span', { class: 'nm', text: st.index + '. ' + st.label }),
+      quiet ? h('span', { class: 'chip quiet', text: 'quiet', title: 'There is very little of this in the track (under -45 dBFS or 1% of the mix).' }) : null,
       st.sub_heavy ? h('span', { class: 'tagsub', text: 'Sub-heavy · use headphones or enable Sub monitor', title: 'Over 80% of this stem is below 120 Hz — laptop speakers can barely reproduce it.' }) : null);
     const level = h('div', { class: 'level num', 'data-tip': 'Average level of this stem (RMS, dBFS). Closer to 0 = louder.' },
       h('div', { class: 'level-bar' }, h('i', { style: `width:${Math.round(lvl * 100)}%` })), h('span', { text: st.rms_db + ' dBFS' }));
@@ -794,10 +809,6 @@ function renderStems(info) {
     if (st.id === 'drums' || st.id === 'vocals') addSplitControls(st, ui, row, ctrls);
     box.append(row);
   });
-  const nb = $('notInTrack');
-  nb.textContent = hidden.length ? 'Not in this track: ' + hidden.map((x) => x.label).join(', ') : '';
-  nb.title = hidden.map((x) => `${x.label}: ${x.rms_db} dBFS, ${Math.round((x.mix_share || 0) * 1000) / 10}% of the mix energy`).join(' · ');
-  nb.hidden = !hidden.length;
   requestAnimationFrame(drawAllWaves);
 }
 
@@ -819,7 +830,7 @@ function addSplitControls(st, ui, row, ctrls) {
     title: isDrums ? 'Show kick / snare / hats (and toms / cymbals with the DrumSep model) as separate rows' : 'Split into Lead and Backing vocals. Uses the karaoke AI model when available (first use downloads ~913 MB from GitHub), otherwise an approximate centre / sides split.' });
   ctrls.append(btn);
   ui.splitBtn = btn;
-  const cancelB = h('button', { class: 'btn sm', type: 'button', text: 'Cancel', hidden: '', onclick: async () => { cancelB.disabled = true; try { await fetch(`/api/jobs/${S.jobId}/split/vocals/cancel`, { method: 'POST' }); } catch (e) { /* ignore */ } } });
+  const cancelB = h('button', { class: 'btn sm', type: 'button', text: 'Cancel', hidden: '', onclick: async () => { cancelB.disabled = true; try { await fetch(`/api/jobs/${S.jobId}/split/${st.id}/cancel`, { method: 'POST' }); } catch (e) { /* ignore */ } } });
   ctrls.append(cancelB);
   const setLabel = () => { btn.textContent = ui.split ? 'Hide parts' : btn.dataset.base; btn.setAttribute('aria-expanded', String(ui.split)); };
   btn.dataset.base = btn.textContent;
@@ -835,6 +846,7 @@ function addSplitControls(st, ui, row, ctrls) {
       : (method === 'model' ? 'Lead / backing from the karaoke AI model (Mel-Band RoFormer). Lead + Backing = Vocals. While these rows are shown they play instead of the Vocals row above.'
         : 'APPROXIMATE split: lead = what is centred in the stereo image, backing = what is wide (the AI karaoke model could not be loaded). Lead + Backing = Vocals. Sources panned centre will blur together.');
     kidsBox.append(note);
+    if (isDrums && method !== 'model') kidsBox.append(h('button', { class: 'btn sm', type: 'button', id: 'aiDrumsBtn', text: 'Use the AI drum model (slow)', title: 'DrumSep: kick, snare, toms, hats, cymbals. Downloads about 438 MB the first time and can take many minutes.', onclick: () => ui.startSplit('model') }));
     ui.kids = kids.map((k) => k.id);
     kids.forEach((sb) => kidsBox.append(buildKidRow(sb, st)));
     requestAnimationFrame(drawAllWaves);
@@ -848,34 +860,37 @@ function addSplitControls(st, ui, row, ctrls) {
     (ui.kids || []).forEach((id) => { delete S.ui[id]; delete S.gains[id]; delete S.buffers[id]; });
     ui.kids = null; applyGains(); if (S.playing) restartAt(pos());
   };
-  const startVocalSplit = async () => {
+  const part = st.id;
+  const startSplit = async (method) => {
     btn.disabled = true; cancelB.hidden = false; cancelB.disabled = false;
     prog = h('div', { class: 'sub note-small kids-note', text: 'Starting the split…' }); row.append(prog);
     try {
-      let r = await (await fetch(`/api/jobs/${S.jobId}/split/vocals`, { method: 'POST' })).json();
+      let r = await (await fetch(`/api/jobs/${S.jobId}/split/${part}${method ? '?method=' + method : ''}`, { method: 'POST' })).json();
       while (r.status === 'running') {
         prog.textContent = `${r.stage || 'Splitting'} · ${Math.round((r.progress || 0) * 100)}%`;
         await new Promise((res) => setTimeout(res, 900));
-        r = await (await fetch(`/api/jobs/${S.jobId}/split/vocals`)).json();
+        r = await (await fetch(`/api/jobs/${S.jobId}/split/${part}`)).json();
       }
       if (r.status === 'done') {
         const j = await (await fetch(`/api/jobs/${S.jobId}`)).json();
+        if (ui.split) hide();                               // replacing band parts with the AI model's parts
         S.info.sub_stems = (j.stems_info && j.stems_info.sub_stems) || r.parts || [];
-        S.info.vocal_split_method = r.method;
+        S.info[isDrums ? 'sub_method' : 'vocal_split_method'] = r.method;
         (r.warnings || []).forEach((w) => toast(w, 'warn'));
+        buildExportList();
         await show();
-      } else if (r.status === 'cancelled') toast('Vocal split cancelled', 'info');
-      else toast('Vocal split failed: ' + (r.error || r.status), 'err');
-    } catch (e) { toast('Vocal split failed: ' + e.message, 'err'); }
+      } else if (r.status === 'cancelled') toast('Split cancelled', 'info');
+      else toast('Split failed: ' + (r.error || r.status), 'err');
+    } catch (e) { toast('Split failed: ' + e.message, 'err'); }
     if (prog) { prog.remove(); prog = null; }
     cancelB.hidden = true; btn.disabled = false; setLabel();
   };
+  ui.startSplit = startSplit;
   btn.addEventListener('click', () => {
     if (ui.split) hide();
-    else if (isDrums || kidsOf().length) show();
-    else startVocalSplit();
+    else if (kidsOf().length) show();
+    else startSplit();
   });
-  if (isDrums && !kidsOf().length) btn.hidden = true;
   setLabel();
 }
 function buildKidRow(sb, parent) {
@@ -921,7 +936,7 @@ function fillStem(st, force) {
     body.append(h('div', { class: 'kv', text: 'Drums are unpitched, so there is no piano view. The kick tuning is read from the tonal tail of the kick (100–250 ms after the hit) to help match an 808/sub bass. The Quick engine drops that tail, so it usually cannot be measured there; Demucs keeps it.' }));
     return;
   }
-  if (st.empty) { summary.hidden = true; return; }
+  if (st.quiet || st.empty) { summary.append(h('span', { class: 'sub', text: 'Quiet in this track — no notes detected.' })); return; }
   const used = st.used_notes || [];
   if (!used.length) summary.append(h('span', { class: 'sub', text: 'No clear pitched notes detected.' }));
   else {
@@ -1272,7 +1287,7 @@ function attachOriginal() {
   applyGains(); requestAnimationFrame(drawAllWaves);
 }
 /* Playback uses the small MP3 previews (192 kbps; downloads/exports stay lossless WAV), fetched + decoded 3 at a time.
-   Silent ("empty") stems are decoded last, in the background, after Play is already enabled; their row shows the stored peaks until then.
+   Quiet stems are decoded last, in the background, after Play is already enabled; their row shows the stored peaks until then.
    If a preview is missing or decodes to a different length than the WAV would (>30 ms), that stem is loaded from the WAV instead. */
 async function decodeStem(jobId, st, wantDur) {
   const get = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status); return S.ctx.decodeAudioData(await r.arrayBuffer()); };
@@ -1290,7 +1305,7 @@ async function loadAudio(info) {
   const jobId = S.jobId;
   let n = 0;
   $('playBtn').disabled = true;
-  const todo = info.stems.filter((st) => !st.empty), late = [];       // stems that are not in this track are not even loaded
+  const todo = info.stems.filter((st) => !(st.quiet || st.empty)), late = info.stems.filter((st) => st.quiet || st.empty);   // quiet stems load last
   const t0 = performance.now();
   const one = async (st) => {
     try {

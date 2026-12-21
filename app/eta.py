@@ -1,5 +1,5 @@
 """Per-stage time estimates. Every stage has a speed (processing seconds per second of audio). Defaults are calibrated on a
-typical Windows laptop CPU (measured: htdemucs_6s 1.3x, pads/melody DSP 0.65x, AI drum parts 9x); the real speeds are measured
+typical Windows laptop CPU (measured: Demucs 1.3x, AI drum parts 9x); the real speeds are measured
 on every job, persisted per machine (speed.json) and used from then on. While a job runs, stages that finished slower or faster
 than predicted scale the stages still to come."""
 from __future__ import annotations
@@ -9,8 +9,8 @@ import time
 from typing import Dict, List, Optional
 
 # seconds of work per second of audio, on CPU
-DEFAULT_CPU = {"load": 0.03, "demucs": 1.3, "demucs_ft": 3.9, "roformer": 4.0, "quick": 0.25, "dsp": 0.65,
-               "write": 0.06, "drumsep": 9.0, "previews": 0.04, "analyze": 2.5}
+DEFAULT_CPU = {"load": 0.03, "demucs": 1.3, "demucs_ft": 3.9, "roformer": 4.0, "quick": 0.25, "dsp": 0.2,
+               "write": 0.06, "drumsep": 9.0, "previews": 0.04, "analyze": 0.3}
 DEVICE_MULT = {"cuda": 0.2, "mps": 0.45}
 DEVICE_STAGES = ("demucs", "demucs_ft", "roformer", "drumsep")      # stages that use the GPU when there is one
 LABELS = {"load": "Loading", "demucs": "Separating", "demucs_ft": "Separating (high quality)", "roformer": "Vocal model",
@@ -54,8 +54,6 @@ def plan(job: dict) -> List[str]:
             p.append("roformer")
         p.append("dsp")
     p.append("write")
-    if job.get("engine") != "quick" and job.get("drum_parts") not in (None, "band"):
-        p.append("drumsep")
     return p + ["previews", "analyze"]
 
 

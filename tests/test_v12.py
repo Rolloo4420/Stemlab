@@ -1,4 +1,4 @@
-"""v1.2 tests: Pad vs Chords, dynamic stem list (empty stems hidden, guitar / piano only when present), drum split rows,
+"""v1.2 tests (updated for v1.3): Pad vs Chords, fixed list of 8 stems, drum split rows,
 vocals Lead / Backing (approximate fallback sums to the vocals), solo / mute on nested parts.
 Run: python tests/test_v12.py   (STEMLAB_CHROME overrides /usr/bin/google-chrome; UI tests skip if absent;
 STEMLAB_SCREENSHOT=<png> saves a screenshot of the stem list with the drums split open)"""
@@ -64,23 +64,21 @@ def test_pad_chords(separation):
     check(en(out["pad"]) > en(out["melody"]), "sustained energy lands in Pad, not Melody")
 
 
-# ------------------------------------------------------------------------------------------------ list: hidden / optional stems
-def test_dynamic_list(analysis):
+# ------------------------------------------------------------------------------------------------ list: always 8 stems
+def test_fixed_list(analysis):
     n = 4 * SR
     rng = np.random.default_rng(1)
     loud = lambda: (rng.standard_normal((2, n)) * 0.1).astype(np.float32)
-    stems = {sid: loud() for sid in ("drums", "bass", "pad", "melody", "vocals", "guitar")}
+    stems = {sid: loud() for sid in ("drums", "bass", "pad", "melody", "vocals")}
     for sid in ("chords", "midbass", "sfx"):
         stems[sid] = np.zeros((2, n), np.float32)
     levels = {k: float(20 * np.log10(np.sqrt(np.mean(v.astype(np.float64) ** 2)) + 1e-12)) for k, v in stems.items()}
     rep = analysis.base_stem_reports(stems, levels)
     ids = [r["id"] for r in rep["stems"]]
-    check("piano" not in ids, "a stem that does not exist (no piano) is not listed at all")
-    empt = {r["id"] for r in rep["stems"] if r["empty"]}
-    check(empt == {"chords", "midbass", "sfx"}, f"silent stems are flagged empty: {sorted(empt)}")
-    live = [r for r in rep["stems"] if not r["empty"]]
-    check([r["index"] for r in live] == list(range(1, len(live) + 1)), f"numbering is dynamic (1..{len(live)} for the stems that are there)")
-    check("guitar" in [r["id"] for r in live], "guitar row appears when the model found guitar")
+    check(ids == ["drums", "bass", "midbass", "pad", "chords", "melody", "vocals", "sfx"], f"all 8 stems, fixed order: {ids}")
+    quiet = {r["id"] for r in rep["stems"] if r["quiet"]}
+    check(quiet == {"chords", "midbass", "sfx"}, f"silent stems are flagged quiet, not hidden: {sorted(quiet)}")
+    check([r["index"] for r in rep["stems"]] == list(range(1, 9)), "numbering is fixed (1..8)")
 
 
 # ------------------------------------------------------------------------------------------------ vocals fallback
@@ -115,7 +113,7 @@ def fake_demucs_factory(y):
 def main():
     from app import analysis, separation
     test_pad_chords(separation)
-    test_dynamic_list(analysis)
+    test_fixed_list(analysis)
     test_vocal_approx(separation)
     chrome = os.environ.get("STEMLAB_CHROME", "/usr/bin/google-chrome")
     with tempfile.TemporaryDirectory() as t:
@@ -129,19 +127,18 @@ def main():
         make_track(wav, dur=12.0)
         y = separation.load_audio(wav)
         separation._demucs_run = fake_demucs_factory(y)
+        server.WORKER_HOOK = "hooks:stub_demucs"                          # the server's jobs run in their own process
         neural.package_available = lambda: False                          # vocals split: approximate fallback, no download
         out = tmp / "stems"
-        levels, used, _ = separation.separate(wav, out, "demucs", lambda p, s: None, lambda m: None, "standard", "band")
-        check(used == "demucs" and (out / "07_guitar.wav").exists() and (out / "08_piano.wav").exists(), "Demucs run writes guitar + piano as stems of their own")
+        levels, used, _ = separation.separate(wav, out, "demucs", lambda p, s: None, lambda m: None, "fast")
+        check(used == "demucs" and (out / "07_vocals.wav").exists() and len(list(out.glob("*.wav"))) == 8, "Demucs run writes the 8 stems, no guitar / piano")
         stems = analysis.load_stems(out)
-        check(corr(stems["guitar"][0], np.sin(2 * np.pi * 330 * np.arange(stems["guitar"].shape[1]) / SR)) > 0.99, "guitar is not merged into the other stems (own stem has the tone)")
         rep = analysis.base_stem_reports(stems, levels, {}, out)
         by = {r["id"]: r for r in rep["stems"]}
-        check(not by["guitar"]["empty"] and by["piano"]["empty"], "guitar present, piano silent -> piano hidden")
         check(by["pad"]["file"] == "04_pad.wav" and by["chords"]["file"] == "05_chords.wav", "pad / chords files")
         o2 = tmp / "stems_q"
-        separation.separate(wav, o2, "quick", lambda p, s: None, lambda m: None, "standard", "band")
-        check(not (o2 / "07_guitar.wav").exists() and "guitar" not in analysis.load_stems(o2), "Quick engine: no guitar / piano stems")
+        separation.separate(wav, o2, "quick", lambda p, s: None, lambda m: None)
+        check(len(analysis.load_stems(o2)) == 8, "Quick engine: the same 8 stems")
         if not Path(chrome).exists():
             print("SKIP UI (no Chrome)")
             finish()
@@ -159,9 +156,8 @@ def main():
             time.sleep(0.25)
         check(j["status"] == "done", f"stubbed Demucs job finishes: {j['status']} {j.get('error')}")
         info = j["stems_info"]
-        live = [s["id"] for s in info["stems"] if not s["empty"]]
-        hid = [s["label"] for s in info["stems"] if s["empty"]]
-        check("guitar" in live and "piano" not in live, f"stems_info: guitar listed, piano empty ({live})")
+        live = [s["id"] for s in info["stems"]]
+        check(live == ["drums", "bass", "midbass", "pad", "chords", "melody", "vocals", "sfx"], f"stems_info: the 8 stems ({live})")
         r = requests.post(f"{base}/api/jobs/{jid}/split/vocals").json()
         for _ in range(300):
             if r["status"] != "running":
@@ -191,12 +187,10 @@ def main():
             pg.wait_for_function("S.report && S.report.complete && Object.keys(S.buffers).length >= 5", timeout=90000)
             pg.wait_for_timeout(500)
             rows = pg.evaluate("[...document.querySelectorAll('#stems > .stem')].map(e => e.dataset.stem)")
-            check(rows == live, f"stem list shows only the stems in the track: {rows}")
-            txt = pg.locator("#notInTrack").inner_text()
-            check(txt.startswith("Not in this track:") and all(h in txt for h in hid), f"hidden stems are listed in one line: '{txt}'")
+            check(rows == live, f"stem list shows all 8 stems: {rows}")
             btn = pg.locator('#stems .stem[data-stem="drums"] .split-btn')
             check(btn.inner_text() == "Split drums", "drums button says 'Split drums'")
-            btn.click()
+            btn.click()                                                   # on demand: the split runs now
             pg.wait_for_function("['kick','snare','hats'].every(k => S.buffers[k])", timeout=20000)
             check(btn.inner_text() == "Hide parts", "button turns into 'Hide parts'")
             kid = pg.locator('#stems .stem.kid[data-stem="kick"]')

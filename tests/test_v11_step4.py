@@ -29,12 +29,6 @@ def check(cond, msg):
         FAILS.append(msg)
 
 
-def is_slow(path):
-    from app import server
-    j = server.JOBS.get(Path(path).parent.name) or {}
-    return str(j.get("filename", "")).lower().startswith("slow")
-
-
 def wait_status(requests, base, jid, want, timeout=120):
     j = {}
     for _ in range(int(timeout * 4)):
@@ -50,19 +44,18 @@ def test_eta(server, separation):
     from app import eta
     server.SPEED_FILE.unlink(missing_ok=True)
     dev = separation.pick_device()
-    job = {"id": "a" * 12, "engine": "demucs", "quality": "standard", "drum_parts": "auto", "duration": 210.0, "status": "queued", "created": time.time()}
+    job = {"id": "a" * 12, "engine": "demucs", "quality": "fast", "duration": 210.0, "status": "queued", "created": time.time()}
     f0 = server.speed_factor(job)
     check(f0 > 0 and abs(server.estimate_total(job) - job["duration"] * f0) < 1e-6, f"no history: default factor {f0:.2f} s/s -> estimate {server.estimate_total(job):.0f} s for 3.5 min")
     if dev == "cpu":
-        check(40 * 60 < server.estimate_total(job) < 60 * 60, "3.5-min track with AI drum parts on a CPU laptop is estimated near the measured ~50 min, not 14")
         check(abs(eta.default_speed("demucs", "cpu") - 1.3) < 1e-6 and abs(eta.default_speed("drumsep", "cpu") - 9.0) < 1e-6, "defaults: Demucs 1.3x, DrumSep 9x")
-    band = dict(job, drum_parts="band")
-    check(server.speed_factor(job) > server.speed_factor(band) + 5, "AI drum parts add ~9x the song length")
-    hi = dict(job, quality="high", drum_parts="band")
-    check(server.speed_factor(hi) > 2 * server.speed_factor(band) * 0.9, "High quality default is several times slower than Standard")
+    band = job
+    check("drumsep" not in eta.plan(dict(job, drum_parts="auto")), "drum parts are never part of the main job")
+    hi = dict(job, quality="high")
+    check(server.speed_factor(hi) > 2 * server.speed_factor(band) * 0.9, "High quality default is several times slower than Fast")
     check(server.speed_factor(dict(job, engine="quick")) < server.speed_factor(band) - 1.0, "Quick engine default is faster than Demucs")
     # measured per-stage speeds are persisted and used for the next estimate
-    done = dict(job, engine_used="demucs", device=dev, drum_method="model")
+    done = dict(job, engine_used="demucs", device=dev, drum_method="model", drum_parts="auto")
     server.record_stage_speeds(done, {"demucs": 420.0, "dsp": 100.0, "drumsep": 1000.0, "analyze": 200.0})
     sp = json.loads(server.SPEED_FILE.read_text())
     check(abs(sp[eta.speed_key("demucs", dev)] - 2.0) < 1e-3 and abs(sp["stage:dsp"] - 100 / 210) < 1e-3, "measured stage speeds are persisted to disk (speed.json)")
@@ -81,10 +74,10 @@ def test_eta(server, separation):
     run = dict(job, status="running", started=now - 2 * pred["demucs"], stage="Writing stems", cur_stage="write", cur_t0=now,
                stage_secs={"load": pred["load"], "demucs": 2 * pred["demucs"], "dsp": pred["dsp"]})
     rem = eta.remaining(run, dev, {}, now)
-    base_left = pred["write"] + pred["drumsep"] + pred["previews"] + pred["analyze"]
+    base_left = pred["write"] + pred["previews"] + pred["analyze"]
     check(1.5 * base_left < rem < 2.5 * base_left, f"after a slow Demucs stage the ETA of the remaining stages grows ({rem:.0f} s vs {base_left:.0f} s)")
-    mid = dict(run, stage="Drum parts (DrumSep): 50%", cur_stage="drumsep", cur_t0=now - 300)
-    check(0 < eta.remaining(mid, dev, {}, now) < rem, "inside a stage, its own percent refines the ETA")
+    mid = dict(run, stage="Separating (htdemucs) 50%", cur_stage="demucs", cur_t0=now - 100, stage_secs={"load": pred["load"]})
+    check(0 < eta.remaining(mid, dev, {}, now) < eta.total(job, dev, {}) * 1.2, "inside a stage, its own percent refines the ETA")
     check(server.eta_seconds(dict(run, status="done")) is None, "no ETA for finished jobs")
     for txt, k in [("Separating (htdemucs_6s) 40%", "demucs"), ("Separating (htdemucs_ft) 40%", "demucs_ft"), ("Vocals (RoFormer): 3%", "roformer"),
                    ("Drum parts (DrumSep): separating", "drumsep"), ("Splitting pads / chords / melody", "dsp"), ("Writing stems", "write"), ("Tempo", "analyze")]:
@@ -98,7 +91,7 @@ def test_cancelled_not_swallowed(separation, tmp):
     make_track(wav, dur=3.0)
     orig = separation.separate_demucs
 
-    def boom(y, progress, quality="standard", warn=None):
+    def boom(y, progress, quality="fast", warn=None):
         progress(0.1, "x")
         progress(0.2, "y")
     calls = []
@@ -131,18 +124,16 @@ def test_api(server, separation, tmp):
     from synth import make_track
     wav = tmp / "t.wav"
     make_track(wav, dur=12.0)
-    real = separation.separate
-    SLOW = set()
-    started = threading.Event()
+    server.WORKER_HOOK = "hooks:slow_job"          # jobs named slow*.wav crawl (in their worker process)
+    SLOW, started, fake = set(), None, None
 
-    def fake(path, out_dir, engine, progress, warn, quality="standard", drum_mode="auto"):
-        if is_slow(path):
-            started.set()
-            for i in range(400):                     # ~20 s of "chunks"; the cooperative cancel fires in progress()
-                progress(i / 400 * 0.5, f"Separating (htdemucs_6s) {i // 4}%")
-                time.sleep(0.05)
-        return real(path, out_dir, engine, progress, warn, quality, drum_mode)
-    separation.separate = fake
+    def wait_running(jid):
+        for _ in range(120):
+            j = requests.get(f"{base}/api/jobs/{jid}").json()
+            if j["status"] == "running" and "Separating" in j["stage"]:
+                return True
+            time.sleep(0.25)
+        return False
     try:
         def submit(name="t.wav", data=None, slow=False):
             r = requests.post(base + "/api/jobs", files={"files": (name, data or wav.read_bytes())}, data={"engine": "quick"})
@@ -151,7 +142,6 @@ def test_api(server, separation, tmp):
                 SLOW.add(jid)
             return jid, r.json()["jobs"][0]
         # a slow job, a queued one behind it, and a third that must still finish after the cancel
-        started.clear()
         a_bytes = wav.read_bytes()
         r = requests.post(base + "/api/jobs", files={"files": ("t.wav", a_bytes)}, data={"engine": "quick"})
         # the first request above may already be running: use fresh ids for the controlled sequence
@@ -160,7 +150,7 @@ def test_api(server, separation, tmp):
         SLOW.add(a)
         b = requests.post(base + "/api/jobs", files={"files": ("queued.wav", a_bytes)}, data={"engine": "quick"}).json()["jobs"][0]["id"]
         c = requests.post(base + "/api/jobs", files={"files": ("after.wav", a_bytes)}, data={"engine": "quick"}).json()["jobs"][0]["id"]
-        check(started.wait(15), "the slow job is running")
+        check(wait_running(a), "the slow job is running")
         ja = requests.get(f"{base}/api/jobs/{a}").json()
         jb = requests.get(f"{base}/api/jobs/{b}").json()
         check(ja["status"] == "running" and ja["duration"] and abs(ja["duration"] - 12.0) < 0.05, f"job exposes the audio duration ({ja['duration']:.2f} s)")
@@ -240,7 +230,7 @@ def test_api(server, separation, tmp):
         check(requests.get(f"{base}/api/jobs/{c}/export-als?stems=nope").status_code == 400, "unknown stem rejected")
         # the live Ableton-time check is impossible here
     finally:
-        separation.separate = real
+        pass
     return base, c, SLOW, started, fake, srv, a_bytes
 
 
@@ -252,18 +242,7 @@ def test_ui(server, base, done_id, SLOW, started, a_bytes, tmp):
         print("SKIP UI tests (no Chrome)")
         return
     from playwright.sync_api import sync_playwright
-    from app import separation
-    real = separation.separate
     shot = os.environ.get("STEMLAB_SHOT")
-
-    def slow(path, out_dir, engine, progress, warn, quality="standard", drum_mode="auto"):
-        if is_slow(path):
-            started.set()
-            for i in range(600):
-                progress(i / 600 * 0.5, f"Separating (htdemucs_6s) {i // 6}%")
-                time.sleep(0.05)
-        return real(path, out_dir, engine, progress, warn, quality, drum_mode)
-    separation.separate = slow
     try:
         with sync_playwright() as p:
             b = p.chromium.launch(executable_path=chrome, args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"])
@@ -271,10 +250,9 @@ def test_ui(server, base, done_id, SLOW, started, a_bytes, tmp):
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
             # ---- waiting: Original row playable, ETA, Cancel
-            started.clear()
             jid = requests.post(base + "/api/jobs", files={"files": ("Slow track.wav", a_bytes)}, data={"engine": "quick"}).json()["jobs"][0]["id"]
             SLOW.add(jid)
-            started.wait(20)
+            time.sleep(3)
             pg.goto(base + "/?job=" + jid)
             pg.wait_for_function("S.origBuf", timeout=20000)
             pg.wait_for_timeout(500)
@@ -387,7 +365,7 @@ def test_ui(server, base, done_id, SLOW, started, a_bytes, tmp):
             check(not errors, f"no page errors: {errors[:2]}")
             b.close()
     finally:
-        separation.separate = real
+        server.WORKER_HOOK = None
 
 
 def main():

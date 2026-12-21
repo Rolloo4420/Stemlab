@@ -11,7 +11,7 @@ please check the upstream projects for the full texts.
 ## Python packages installed by `setup.bat` / `setup.command` (not redistributed here)
 | Package | Licence | Used for |
 |---|---|---|
-| **Demucs** (Meta / Facebook Research) | MIT | stem separation (`htdemucs_6s`, `htdemucs_ft`) |
+| **Demucs** (Meta / Facebook Research) | MIT | stem separation (`htdemucs`, `htdemucs_6s`, `htdemucs_ft`) |
 | **audio-separator** (Nomad Karaoke) | MIT | runs the optional DrumSep and RoFormer models |
 | **PyTorch** | BSD-3-Clause | neural network runtime |
 | **librosa** | ISC | audio analysis |
@@ -27,7 +27,7 @@ please check the upstream projects for the full texts.
 ## AI models downloaded on first use (not part of this repository)
 | Model | Author | Licence | Downloaded from |
 |---|---|---|---|
-| `htdemucs_6s`, `htdemucs_ft` | Meta / Facebook Research (Demucs) | MIT | `dl.fbaipublicfiles.com` (via torch hub) |
+| `htdemucs`, `htdemucs_6s`, `htdemucs_ft` | Meta / Facebook Research (Demucs) | MIT | `dl.fbaipublicfiles.com` (via torch hub) |
 | `MDX23C-DrumSep-aufr33-jarredou.ckpt` (DrumSep, ~438 MB) | aufr33 and jarredou | see the model's release page | `github.com/nomadkaraoke/python-audio-separator` releases (`model-configs`), second choice `github.com/TRvlvr/model_repo` releases |
 | `vocals_mel_band_roformer.ckpt` (~913 MB) | Kimberley Jensen (Mel-Band RoFormer, after Wang et al.) | see the model's release page | same GitHub hosts as above |
 

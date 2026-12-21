@@ -29,8 +29,6 @@ def check(cond, msg):
 
 def verify_report(rep, stem_dir, midi_dir, n_samples):
     for sid, _ in separation.STEMS:
-        if sid in separation.OPTIONAL_STEMS:
-            continue                                  # guitar / piano exist only with the Demucs engine
         p = stem_dir / separation.STEM_FILES[sid]
         check(p.exists(), f"stem file {p.name} exists")
         if p.exists():
@@ -89,6 +87,7 @@ def test_direct(tmp):
     levels, used, mix = separation.separate(wav, tmp / "stems", "quick", lambda p, s: None, print)
     print(f"     separation {time.time() - t:.1f}s, engine={used}")
     stems = analysis.load_stems(tmp / "stems")
+    separation.write_substems(separation.drum_substems(stems["drums"]), tmp / "stems" / "drums")     # "Split drums"
     rep = analysis.analyze_job(mix, stems, levels, tmp, lambda p, s: None, used, [], "t")
     print("     BPM", rep["tempo"]["bpm"], "KEY", rep["key"]["name"], rep["key"]["camelot"])
     for s in rep["stems"]:
@@ -133,7 +132,7 @@ def test_kick_tuning_and_formats(tmp):
         check(a.shape[0] == 2 and abs(a.shape[1] - 3 * 44100) < 4000, f"load_audio decodes {ext}: {a.shape}")
 
 
-def _post(base, paths, engine="quick", quality="standard"):
+def _post(base, paths, engine="quick", quality="fast"):
     cmd = ["curl", "-s"]
     for p in paths:
         cmd += ["-F", f"files=@{p}"]
@@ -183,8 +182,15 @@ def test_server(tmp):
         check(saw_progressive, "stems_ready observed before the job was done (progressive results)")
         check(j["status"] == "done", f"job finished: {j['status']} {j.get('error')}")
         rep = j["report"]
-        check(len(rep["stems"]) == 8 and rep["complete"], "report has 8 stems (no guitar / piano with Quick) and is complete")
-        check(len(j["stems_info"]["stems"][0]["peaks"]) == 1000 and len(j["stems_info"]["sub_stems"]) == 3, "stems_info has peaks + 3 sub-stems")
+        check(len(rep["stems"]) == 8 and rep["complete"], "report has the 8 stems and is complete")
+        check(len(j["stems_info"]["stems"][0]["peaks"]) == 1000 and j["stems_info"]["sub_stems"] == [], "stems_info has peaks; no drum parts until 'Split drums'")
+        subprocess.run(["curl", "-s", "-X", "POST", f"{base}/api/jobs/{jid}/split/drums"], capture_output=True)
+        for _ in range(200):
+            sp = json.loads(get(f"/api/jobs/{jid}/split/drums"))
+            if sp["status"] != "running":
+                break
+            time.sleep(0.25)
+        check(sp["status"] == "done" and len(sp["parts"]) == 3, f"Split drums makes 3 parts: {sp['status']}")
         lst = json.loads(get("/api/jobs"))
         row = next(x for x in lst if x["id"] == jid)
         check(row["filename"] == "t.wav" and row["bpm"] and row["key"] and row["camelot"], f"job list row: {row['filename']} {row['bpm']} {row['key']} {row['camelot']} energy {row['energy']}")

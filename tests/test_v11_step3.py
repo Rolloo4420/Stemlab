@@ -342,9 +342,16 @@ def test_separate_wiring(tmp):
         assert "best" in separation.QUALITY and separation.QUALITY["best"]["roformer"]
         warns, prog = [], []
         out = tmp / "stems_best"
-        levels, used, _ = separation.separate(src, out, "demucs", lambda p, s: prog.append(p), warns.append, "best", "auto")
+        levels, used, _ = separation.separate(src, out, "demucs", lambda p, s: prog.append(p), warns.append, "best")
+        def split_drums(d):                              # what the "Split drums" button does (on demand only)
+            y, _ = sf.read(str(d / separation.STEM_FILES["drums"]), dtype="float32", always_2d=True)
+            parts, method = separation.drum_parts(y.T, "auto", "demucs", lambda p, s: None, warns.append)
+            separation.write_substems(parts, d / "drums")
+            return method
+        check(not (out / "drums").exists(), "no drum parts from the main job")
+        method = split_drums(out)
         check(used == "demucs" and not warns, f"best + model drum parts: demucs path, no warnings {warns}")
-        check(separation.LAST_INFO["drum_method"] == "model" and "RoFormer" in (separation.LAST_INFO["vocal_model"] or ""), f"job info records what ran: {separation.LAST_INFO}")
+        check(method == "model" and "RoFormer" in (separation.LAST_INFO["vocal_model"] or ""), f"job info records what ran: {separation.LAST_INFO}")
         check(sorted(p.stem for p in (out / "drums").glob("*.wav")) == ["cymbals", "hats", "kick", "snare", "toms"], "5 drum part files written")
         v, _ = sf.read(str(out / separation.STEM_FILES["vocals"]), dtype="float32", always_2d=True)
         check(np.corrcoef(v[:, 0], ref_voc[0])[0, 1] > 0.99, "vocals stem comes from the RoFormer result")
@@ -359,9 +366,10 @@ def test_separate_wiring(tmp):
         neural.drum_parts = boom
         warns = []
         out2 = tmp / "stems_fb"
-        separation.separate(src, out2, "demucs", lambda p, s: None, warns.append, "best", "auto")
+        separation.separate(src, out2, "demucs", lambda p, s: None, warns.append, "best")
+        method2 = split_drums(out2)
         check(any("RoFormer" in w and "Best quality" in w for w in warns) and any("DrumSep" in w for w in warns), f"both fall back with warnings: {[w[:60] for w in warns]}")
-        check(separation.LAST_INFO["drum_method"] == "band" and separation.LAST_INFO["vocal_model"] is None, "job info says band split + no RoFormer")
+        check(method2 == "band" and separation.LAST_INFO["vocal_model"] is None, "job info says band split + no RoFormer")
         v2, _ = sf.read(str(out2 / separation.STEM_FILES["vocals"]), dtype="float32", always_2d=True)
         check(np.corrcoef(v2[:, 0], fake_demucs(mixl)["vocals"][0])[0, 1] > 0.99, "fallback vocals are the htdemucs_6s vocals")
         check(sorted(p.stem for p in (out2 / "drums").glob("*.wav")) == ["hats", "kick", "snare"], "fallback writes the 3 band parts")
@@ -416,13 +424,18 @@ def test_api_and_ui(server, tmp):
             break
         time.sleep(1)
     check(j["status"] == "done", f"quick job finished end to end ({j.get('error')})")
-    check(j["drum_method"] == "band" and j["drum_parts"] == "model", "Quick engine keeps the band split even when 'model' is requested")
+    check(j["quality"] == "best" and j["stems_info"]["sub_stems"] == [], "no drum parts until 'Split drums' is pressed")
+    sp = requests.post(f"{base}/api/jobs/{jid}/split/drums").json()
+    for _ in range(300):
+        if sp["status"] != "running":
+            break
+        time.sleep(0.25)
+        sp = requests.get(f"{base}/api/jobs/{jid}/split/drums").json()
+    j = requests.get(f"{base}/api/jobs/{jid}").json()
     rep = j["report"]
-    tr = {s["id"]: s.get("transcriber") for s in rep["stems"] if s.get("kind") == "pitched" and not s.get("empty")}
+    tr = {s["id"]: s.get("transcriber") for s in rep["stems"] if s.get("kind") == "pitched" and not s.get("quiet")}
     fb = [k for k, v in tr.items() if v == "cqt"]
-    check(tr and all(v in ("basic-pitch", "cqt") for v in tr.values()) and tr.get("melody") == "basic-pitch" and tr.get("pad") == "basic-pitch", f"pitched stems: {tr}")
-    check(all(any("Basic Pitch found far fewer notes" in w and k.capitalize() in w.replace("Mid bass", "Midbass") or "Basic Pitch found far fewer notes" in w and dict(separation_labels)[k] in w for w in j["warnings"]) for k in fb),
-          f"every stem that fell back to CQT (pure synthetic sub-bass: {fb}) is named in a warning: {[w[:90] for w in j['warnings']]}")
+    check(tr and set(tr.values()) == {"cqt"}, f"quality other than High: the fast CQT notes ({tr})")
     check([s["id"] for s in j["stems_info"]["sub_stems"]] == ["kick", "snare", "hats"] and j["stems_info"]["sub_method"] == "band", "stems_info: 3 band parts, method 'band'")
     chrome = os.environ.get("STEMLAB_CHROME", "/usr/bin/google-chrome")
     if Path(chrome).exists():
@@ -434,10 +447,10 @@ def test_api_and_ui(server, tmp):
             pg.on("pageerror", lambda x: errors.append(str(x)))
             pg.goto(base + "/")
             pg.wait_for_timeout(800)
-            check(pg.locator("#drumParts").count() == 1 and pg.locator("#quality option[value=best]").count() == 1, "UI: Drum parts selector + 'Best (RoFormer)' quality option exist")
-            check(pg.locator("#drumParts").is_visible() or pg.evaluate("$('engine').value") == "quick", "UI: drum parts selector visible with the Demucs engine")
+            check(pg.locator("#drumParts").count() == 0 and pg.eval_on_selector("#quality", "e => [...e.options].map(o => o.value)") == ["fast", "high"], "UI: only Fast / High, no drum-parts selector")
+            check(pg.eval_on_selector("#quality", "e => e.value") == "fast", "UI: Fast is the default")
             pg.select_option("#engine", "quick"); pg.wait_for_timeout(200)
-            check(not pg.locator("#drumParts").is_visible(), "UI: hidden for the Quick engine")
+            check(not pg.locator("#quality").is_visible(), "UI: speed selector hidden for the Quick engine")
             pg.goto(base + "/?job=" + jid)
             pg.wait_for_function("S.report && S.report.complete", timeout=60000)
             pg.wait_for_timeout(500)
@@ -454,7 +467,7 @@ def main():
     test_basic_pitch()
     test_drum_fallbacks()
     test_drumsep_real()
-    with tempfile.TemporaryDirectory() as t:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         tmp = Path(t)
         os.environ["STEMLAB_WORKSPACE"] = os.environ.get("STEMLAB_WORKSPACE") or str(tmp / "ws")
         os.environ["STEMLAB_EXPORT_DIR"] = str(tmp / "exports")

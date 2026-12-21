@@ -101,6 +101,7 @@ def test_server_features(tmp):
     d.mkdir(parents=True)
     levels, used, mix = separation.separate(wav, d / "stems", "quick", lambda p, s: None, print)
     stems = analysis.load_stems(d / "stems")
+    separation.write_substems(separation.drum_substems(stems["drums"]), d / "stems" / "drums")     # "Split drums"
     sub = {k: v for k, v in levels.items() if k.startswith("sub_")}
     (d / "stems.json").write_text(json.dumps(analysis.base_stem_reports(stems, levels, sub, d / "stems")))
     analysis.analyze_job(mix, stems, levels, d, lambda p, s: None, used, [], "My: Track")

@@ -214,10 +214,10 @@ def test_empty(server):
     d, levels = build_job(server, "aaaaaaaaaaa1", "Empty Test")
     rep = json.loads((d / "report.json").read_text())
     by = {s["id"]: s for s in rep["stems"]}
-    print(f"     melody {levels['melody']:.1f} dBFS, mix share {by['melody'].get('mix_share')}; flags: " + ", ".join(f"{k}={v['empty']}" for k, v in by.items()))
+    print(f"     melody {levels['melody']:.1f} dBFS, mix share {by['melody'].get('mix_share')}; flags: " + ", ".join(f"{k}={v['quiet']}" for k, v in by.items()))
     check(abs(levels["melody"] + 54.7) < 0.3, f"fixture melody stem is {levels['melody']:.1f} dBFS (real track: -54.7)")
-    check(by["melody"]["empty"] and by["vocals"]["empty"] and by["sfx"]["empty"], "quiet / silent stems are flagged empty")
-    check(not by["bass"]["empty"] and not by["pad"]["empty"] and not by["drums"]["empty"], "real stems are not")
+    check(by["melody"]["quiet"] and by["vocals"]["quiet"] and by["sfx"]["quiet"], "quiet / silent stems are flagged quiet")
+    check(not by["bass"]["quiet"] and not by["pad"]["quiet"] and not by["drums"]["quiet"], "real stems are not")
     check(by["melody"]["events"] == [] and by["melody"]["midi"] is None and not (d / "midi" / "melody.mid").exists(), "no notes / no melody.mid for the empty stem (was 1,091 junk notes)")
     check(not by["melody"].get("used_notes"), "no note summary for the empty stem")
     # share rule: audible but tiny vs the mix
@@ -227,18 +227,18 @@ def test_empty(server):
     stems["bass"] = np.stack([sig, sig]); stems["pad"] = np.stack([sig * 0.05, sig * 0.05])     # -40 dBFS-ish but 0.25% of the energy
     lv = {k: db(rms(v)) for k, v in stems.items()}
     rows = {r["id"]: r for r in analysis.base_stem_reports(stems, lv)["stems"]}
-    check(lv["pad"] > -45 and rows["pad"]["empty"] and not rows["bass"]["empty"], f"stem under 1% of the mix energy is empty even above -45 dBFS ({lv['pad']:.1f} dBFS)")
+    check(lv["pad"] > -45 and rows["pad"]["quiet"] and not rows["bass"]["quiet"], f"stem under 1% of the mix energy is quiet even above -45 dBFS ({lv['pad']:.1f} dBFS)")
     # export defaults
     r = server.export("aaaaaaaaaaa1")
     names = zipfile.ZipFile(r.path).namelist()
     print("     default export:", names)
-    check(any("bass" in x for x in names) and not any("melody" in x or "vocals" in x or "sfx" in x for x in names), "default export leaves the empty stems out")
-    check(not any("melody" in x for x in names if x.endswith(".mid")), "no empty-stem MIDI in the export")
+    check(sum(x.startswith("stems/") for x in names) == 8, "default export has all 8 stems, quiet ones included")
+    check(not any("melody" in x for x in names if x.endswith(".mid")), "no MIDI for quiet stems in the export")
     r = server.export("aaaaaaaaaaa1", stems="melody")
-    check(any("melody" in x for x in zipfile.ZipFile(r.path).namelist()), "an empty stem can still be exported when picked explicitly")
+    check(any("melody" in x for x in zipfile.ZipFile(r.path).namelist()), "a quiet stem can be exported on its own")
     server._open_folder = lambda p: None
     out = server.export_to_folder("aaaaaaaaaaa1", server.FolderExport(reveal=False))
-    check(not any("Melody" in f or "Vocals" in f for f in out["files"]) and any("Bass" in f for f in out["files"]), "export-to-folder default also skips empty stems")
+    check(sum(f.endswith(".wav") for f in out["files"]) == 8, "export-to-folder default also writes all 8 stems")
     return d
 
 
@@ -295,14 +295,12 @@ def test_ui(server, jid, tmp):
         check(pg.locator("#keyNotSure").count() == 1 and pg.eval_on_selector("#keyBig", "e => e.dataset.v") == "C minor", f"key tile: '{pg.eval_on_selector('#keyBig', 'e => e.dataset.v')}' + 'not sure' tag; sub: {pg.inner_text('#keySub')!r}")
         check("D#" in pg.inner_text("#keySub") or "D♯" in pg.inner_text("#keySub"), "the second reading (D# major) is shown next to it")
         rows = pg.evaluate("[...document.querySelectorAll('#stems > .stem')].map(e => e.dataset.stem)")
-        check(rows == ["drums", "bass", "pad"], f"empty stems are hidden from the list: {rows}")
-        nit = pg.inner_text("#notInTrack")
-        check(nit.startswith("Not in this track:") and "Melody" in nit and "Piano" in nit, f"hidden stems named in one line: {nit!r}")
-        check(pg.locator(".stem[data-stem=melody]").count() == 0, "no row, waveform or audio for an empty stem")
+        check(rows == ["drums", "bass", "midbass", "pad", "chords", "melody", "vocals", "sfx"], f"all 8 stems are listed: {rows}")
+        check(pg.locator(".stem[data-stem=melody] .chip.quiet").count() == 1 and pg.locator(".stem[data-stem=bass] .chip.quiet").count() == 0, "quiet stems carry a 'quiet' badge")
         pg.click("#exportBtn"); pg.wait_for_timeout(300)
         boxes = pg.evaluate("[...document.querySelectorAll('#exStems input')].map(i => [i.dataset.stem, i.checked])")
         on = {k for k, v in boxes if v}
-        check(on == {"drums", "bass", "pad"}, f"export dialog pre-ticks only non-empty stems: {sorted(on)}")
+        check(len(on) == 8, f"export dialog pre-ticks all 8 stems: {sorted(on)}")
         pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
         pg.click("#keyChange"); pg.wait_for_timeout(300)
         check(pg.locator("#keyMenu").is_visible(), "key menu opens")

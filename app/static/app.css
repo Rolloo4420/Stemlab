@@ -462,3 +462,6 @@ input[type=number]{appearance:textfield;-moz-appearance:textfield}
 .kids-note{margin:0}
 .not-in-track{margin:var(--sp-2) var(--sp-2) var(--sp-4);color:var(--text-2)}
 .split-btn[aria-expanded="true"]{background:var(--accent-soft)}
+
+.stem-name .chip.quiet{opacity:.75}
+#errorBox .btn{margin-left:var(--sp-2)}
