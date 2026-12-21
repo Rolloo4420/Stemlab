@@ -9,4 +9,4 @@ fi
 echo "Starting StemLab on http://127.0.0.1:8765  (close this window to stop)"
 export PYTORCH_ENABLE_MPS_FALLBACK=1
 ( sleep 2; open "http://127.0.0.1:8765" ) &
-exec .venv/bin/python -m uvicorn app.server:app --host 127.0.0.1 --port 8765
+exec $(cat .venv/stemlab-arch 2>/dev/null) .venv/bin/python -m uvicorn app.server:app --host 127.0.0.1 --port 8765

@@ -34,10 +34,10 @@ if not exist ".venv\Scripts\python.exe" (
 )
 echo Installing packages ^(torch is large, this can take several minutes^)...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
-if errorlevel 1 ( echo Package install failed. & pause & exit /b 1 )
+".venv\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements.txt
+if errorlevel 1 ( echo.& echo Package install failed. Run setup.bat again if the internet dropped. Otherwise a package has no ready-made version for your Python: install Python 3.12 from https://www.python.org/downloads/windows/ ^(your other Python can stay^) and run setup.bat again. & pause & exit /b 1 )
 echo Installing the optional AI add-ons ^(AI drum parts + RoFormer vocals^)...
-".venv\Scripts\python.exe" -m pip install --no-deps -r requirements-extras.txt
+".venv\Scripts\python.exe" -m pip install --only-binary=:all: --no-deps -r requirements-extras.txt
 if errorlevel 1 ( echo.& echo NOTE: the optional add-ons did not install. StemLab still works; it uses the frequency-band drum split and standard vocals. Run setup.bat again with internet to retry. )
 echo.
 echo Setup complete. Start the app with StemLab.bat

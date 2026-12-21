@@ -11,8 +11,8 @@ Download **[StemLab-v1.2.1-windows.zip](https://github.com/Rolloo4420/Stemlab/ra
 Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
 ## Requirements
-- Windows 10/11 (x64) or macOS (Apple Silicon or Intel)
-- **Python 3.10–3.14** (3.12 or 3.13 recommended) from [python.org](https://www.python.org/downloads/) (Windows: tick "Add python.exe to PATH"; Mac: after installing, run "Install Certificates.command" from Applications > Python 3.x)
+- Windows 10/11 (x64) or macOS 11 or newer (Apple Silicon or Intel; Apple Silicon on macOS 12+ is best)
+- **Python 3.10–3.14** from [python.org](https://www.python.org/downloads/) (Windows: tick "Add python.exe to PATH"; Mac: after installing, run "Install Certificates.command" from Applications > Python 3.x). **Python 3.12 works everywhere; on a Mac choose it unless you know better** (see the Mac table below).
 - About **3 GB** of free disk space (Python packages + AI models) and an internet connection for the first install
 - A song to try. A 3.5-minute track takes a few minutes on a normal laptop CPU; AI drum parts add roughly 10 minutes more. The app shows a time estimate that learns your machine.
 
@@ -39,10 +39,22 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source compone
 
 
 ## Install — macOS (Apple Silicon or Intel)
-1. Install Python from https://www.python.org/downloads/ (3.10–3.14 all work; 3.12 or 3.13 recommended; the macOS universal installer). Then open Applications > Python 3.x and double-click **Install Certificates.command** (lets Python download the AI models).
+1. Install **Python 3.12** from https://www.python.org/downloads/macos/ (the "macOS 64-bit universal2 installer"; see the table below for other versions). Then open Applications > Python 3.x and double-click **Install Certificates.command** (lets Python download the AI models).
 2. Unzip `StemLab-mac.zip`. **First run only:** right-click `setup.command` > **Open** > Open (Gatekeeper warns about files from the internet). If macOS still blocks it: System Settings > Privacy & Security > "Open Anyway", or run `xattr -dr com.apple.quarantine <the StemLab folder>` in Terminal.
 3. `setup.command` creates `.venv` and installs the packages (several minutes). Then double-click `StemLab.command` (right-click > Open the first time) — it starts the server and opens http://127.0.0.1:8765 in your browser. Close the Terminal window to stop.
-4. Separation uses the Apple Silicon GPU (MPS) when available and automatically falls back to the CPU if MPS fails; the header shows which device is used. (MPS support could not be tested where this was developed.)
+4. `setup.command` looks at your Mac, picks a suitable Python that is already installed, and installs **ready-made packages only** (`pip --only-binary=:all:`). It never compiles anything, so it never needs Apple's Command Line Developer Tools. **Never install the Command Line Developer Tools for StemLab; if macOS shows that popup, press Stop.** If no suitable Python is installed it tells you exactly which one to download. Two Pythons can be installed side by side.
+5. Separation uses the Apple Silicon GPU (MPS) when available and automatically falls back to the CPU if MPS fails; the header shows which device is used. (MPS support could not be tested where this was developed.)
+
+### Which Python for which Mac
+| Mac | Python that works | Libraries installed |
+|---|---|---|
+| Apple Silicon, macOS 14+ | 3.10–3.14 (3.13 or 3.12 best) | current (torch 2.16, numpy 2.5, scipy 1.18) |
+| Apple Silicon, macOS 13 | 3.10–3.13 | current (torch 2.11) |
+| Apple Silicon, macOS 12 | 3.10–3.12 | current (torch 2.11) |
+| Apple Silicon, macOS 11 | update macOS to 12+ (recommended); otherwise setup uses the Intel build through Rosetta (3.10–3.12) | Intel set |
+| Intel Mac, macOS 11+ | 3.10–3.12 (3.12 best); **3.13/3.14 do not work** | pinned older set in `constraints-mac-intel.txt`: torch 2.2.2, numpy 1.26, demucs 4.0.1 (PyTorch has no newer Intel-Mac builds) |
+
+If an install ever fails, setup prints what is missing and which Python to install; it does not need the developer tools.
 
 ## Install — Windows x64
 1. Install Python 3.10–3.14 (3.12 or 3.13 recommended) from https://www.python.org/downloads/ (tick "Add python.exe to PATH").
@@ -71,6 +83,7 @@ Keyboard: Space play/pause; in the enlarged piano Esc closes and ←/→ shift t
 Jobs are stored in `workspace/` (override with env `STEMLAB_WORKSPACE`) and listed under Recent jobs with file name, date, BPM, key, Camelot, energy and status. `?job=<id>` opens a stored job.
 
 ## v1.2.1
+- Mac setup never builds from source: it detects chip + macOS, picks the right installed Python, installs binary packages only, and supports macOS 11+ and Intel Macs (older pinned libraries). Windows setup is binary-only too.
 - Python 3.14 is now supported (setup picks 3.13, 3.12, 3.14, 3.11, 3.10 in that order). An existing `.venv` made with an unsupported Python is recreated automatically.
 
 ## v1.2: as many stems as the track has

@@ -4,12 +4,13 @@ Splits a song into as many stems as it has (Drums, Bass, Mid bass, Pad, Chords, 
 chords and the notes each stem plays on a piano, and exports WAV/MP3 + MIDI for Ableton.
 
 ## Mac (Ableton laptop)
-1. Install Python from https://www.python.org/downloads/ (any 3.10–3.14; 3.12 or 3.13 recommended), then open Applications > Python 3.x and double-click `Install Certificates.command`.
+1. Install **Python 3.12** from https://www.python.org/downloads/macos/ ("macOS 64-bit universal2 installer"; it works on every Mac from macOS 11. Intel Macs must use 3.10–3.12; Apple Silicon on macOS 14+ can also use 3.13/3.14). Your other Python can stay installed. Then open Applications > Python 3.x and double-click `Install Certificates.command`.
 2. Unzip **StemLab-v1.2.1-mac.zip**. Right-click `setup.command` > Open (first time only, Gatekeeper), wait for it to finish.
-3. Double-click `StemLab.command`. The app opens in your browser at http://127.0.0.1:8765. Keep the Terminal window open.
+3. Never install "Command Line Developer Tools" for StemLab: if macOS offers them, press Stop. Setup needs no compiler; if it says a Python is missing it tells you which one to install.
+4. Double-click `StemLab.command`. The app opens in your browser at http://127.0.0.1:8765. Keep the Terminal window open.
 
 ## Windows
-1. Install Python 3.10–3.14 (3.12 or 3.13 recommended) from https://www.python.org/downloads/ (tick "Add python.exe to PATH").
+1. Install Python 3.10–3.14 (3.12 recommended) from https://www.python.org/downloads/ (tick "Add python.exe to PATH").
 2. Unzip **StemLab-v1.2.1-windows.zip**, double-click `setup.bat` once (several minutes), then `StemLab.bat`.
    Keep the black window open while you use it. (An existing install: just copy the new files over it.)
 
