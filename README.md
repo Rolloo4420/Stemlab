@@ -7,7 +7,7 @@
 StemLab splits a track into **as many stems as it has**: **Drums, Bass, Mid bass, Pad, Chords, Melody, Guitar, Piano, Vocals and SFX** (stems that are not in your track are hidden under "Not in this track"; Guitar and Piano come from the AI 6-stem model, so not with the Quick engine). **Split drums** shows kick / snare / hats (toms / cymbals with the AI drum model) as full rows under Drums; **Split vocals** makes Lead / Backing, detects the **BPM, key, scale and chords**, shows the **notes each stem plays on a piano**, writes **MIDI**, and exports **Ableton-ready** files. It runs entirely offline on your computer (the AI models download once).
 
 ## Download
-Download **[StemLab-v1.2.1-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2.1-windows.zip)** or **[StemLab-v1.2.1-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2.1-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
+Download **[StemLab-v1.2.2-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2.2-windows.zip)** or **[StemLab-v1.2.2-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2.2-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
 Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
 ## Requirements
@@ -39,6 +39,8 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source compone
 
 
 ## Install — macOS (Apple Silicon or Intel)
+**M1/M2/M3 Mac on macOS 11 Big Sur:** skip step 1. Setup installs its own Python automatically (Miniforge), with a larger download; you don't need to install Python yourself.
+
 1. Install **Python 3.12** from https://www.python.org/downloads/macos/ (the "macOS 64-bit universal2 installer"; see the table below for other versions). Then open Applications > Python 3.x and double-click **Install Certificates.command** (lets Python download the AI models).
 2. Unzip `StemLab-mac.zip`. **First run only:** right-click `setup.command` > **Open** > Open (Gatekeeper warns about files from the internet). If macOS still blocks it: System Settings > Privacy & Security > "Open Anyway", or run `xattr -dr com.apple.quarantine <the StemLab folder>` in Terminal.
 3. `setup.command` creates `.venv` and installs the packages (several minutes). Then double-click `StemLab.command` (right-click > Open the first time) — it starts the server and opens http://127.0.0.1:8765 in your browser. Close the Terminal window to stop.
@@ -51,7 +53,7 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source compone
 | Apple Silicon, macOS 14+ | 3.10–3.14 (3.13 or 3.12 best) | current (torch 2.16, numpy 2.5, scipy 1.18) |
 | Apple Silicon, macOS 13 | 3.10–3.13 | current (torch 2.11) |
 | Apple Silicon, macOS 12 | 3.10–3.12 | current (torch 2.11) |
-| Apple Silicon, macOS 11 | update macOS to 12+ (recommended); otherwise setup uses the Intel build through Rosetta (3.10–3.12) | Intel set |
+| Apple Silicon, macOS 11 (Big Sur) | **none needed**: setup installs its own Python (Miniforge, into the StemLab folder; larger download, about 0.4 GB, 5–20 min) | conda-forge set in `environment-mac11.yml`: torch 2.5.1 (CPU), numpy 2.1, scipy 1.18, demucs 4.1.0 |
 | Intel Mac, macOS 11+ | 3.10–3.12 (3.12 best); **3.13/3.14 do not work** | pinned older set in `constraints-mac-intel.txt`: torch 2.2.2, numpy 1.26, demucs 4.0.1 (PyTorch has no newer Intel-Mac builds) |
 
 If an install ever fails, setup prints what is missing and which Python to install; it does not need the developer tools.
@@ -81,6 +83,9 @@ Results appear progressively: as soon as separation finishes the stems can be pl
 - UI: hero strip with the key figures (BPM, key + confidence, Camelot, Energy /10, current chord); sticky transport bar; each stem = header strip + full-width waveform + notes accordion. On phones/narrow windows the transport hides speed/click (use a wider window for those).
 Keyboard: Space play/pause; in the enlarged piano Esc closes and ←/→ shift the octave window.
 Jobs are stored in `workspace/` (override with env `STEMLAB_WORKSPACE`) and listed under Recent jobs with file name, date, BPM, key, Camelot, energy and status. `?job=<id>` opens a stored job.
+
+## v1.2.2
+- **Apple Silicon on macOS 11 (Big Sur)**: setup installs its own Python and libraries from conda-forge (Miniforge route; `environment-mac11.yml` + `requirements-conda-pip.txt`) inside the StemLab folder. No Python install, no admin password, no developer tools. The old Rosetta/Intel route is removed. `STEMLAB_USE_CONDA=1 ./setup.command` forces this route on any Apple Silicon Mac. `StemLab.command` runs `.cenv/bin/python`; macOS 11 has no GPU (MPS) support in PyTorch, so the CPU is used automatically.
 
 ## v1.2.1
 - Mac setup never builds from source: it detects chip + macOS, picks the right installed Python, installs binary packages only, and supports macOS 11+ and Intel Macs (older pinned libraries). Windows setup is binary-only too.

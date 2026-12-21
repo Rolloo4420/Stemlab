@@ -1,4 +1,4 @@
-# Used by setup.command on Intel Macs (and Apple Silicon Macs on macOS 11, which run through Rosetta).
+# Used by setup.command on Intel Macs (Apple Silicon on macOS 11 uses environment-mac11.yml instead).
 # PyTorch stopped publishing Intel-Mac wheels after 2.2.2, and 2.2.2 needs numpy 1.x and Python 3.12 or older.
 # demucs 4.1.0 needs a newer torch, so the last release that works with torch 2.2.2 (4.0.1, pure Python) is pinned.
 torch==2.2.2
