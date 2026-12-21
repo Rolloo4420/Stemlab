@@ -1,0 +1,12 @@
+.venv/
+workspace/
+__pycache__/
+*.pyc
+# downloaded AI models (DrumSep / RoFormer) - the vendored Basic Pitch model lives in app/models/ and IS tracked
+/models/
+design-ref/
+bin/
+*.wav
+*.tmp
+dist/
+.DS_Store

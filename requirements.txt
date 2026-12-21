@@ -1,0 +1,16 @@
+torch
+demucs
+librosa
+soundfile
+fastapi
+uvicorn
+python-multipart
+mido
+numpy
+scipy
+imageio-ffmpeg
+onnxruntime
+requests
+pyyaml
+tqdm
+psutil
