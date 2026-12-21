@@ -7,12 +7,12 @@
 StemLab splits a track into **as many stems as it has**: **Drums, Bass, Mid bass, Pad, Chords, Melody, Guitar, Piano, Vocals and SFX** (stems that are not in your track are hidden under "Not in this track"; Guitar and Piano come from the AI 6-stem model, so not with the Quick engine). **Split drums** shows kick / snare / hats (toms / cymbals with the AI drum model) as full rows under Drums; **Split vocals** makes Lead / Backing, detects the **BPM, key, scale and chords**, shows the **notes each stem plays on a piano**, writes **MIDI**, and exports **Ableton-ready** files. It runs entirely offline on your computer (the AI models download once).
 
 ## Download
-Download **[StemLab-v1.2-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2-windows.zip)** or **[StemLab-v1.2-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
+Download **[StemLab-v1.2.1-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2.1-windows.zip)** or **[StemLab-v1.2.1-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2.1-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
 Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
 ## Requirements
 - Windows 10/11 (x64) or macOS (Apple Silicon or Intel)
-- **Python 3.12** from [python.org](https://www.python.org/downloads/) (Windows: tick "Add python.exe to PATH")
+- **Python 3.10–3.14** (3.12 or 3.13 recommended) from [python.org](https://www.python.org/downloads/) (Windows: tick "Add python.exe to PATH"; Mac: after installing, run "Install Certificates.command" from Applications > Python 3.x)
 - About **3 GB** of free disk space (Python packages + AI models) and an internet connection for the first install
 - A song to try. A 3.5-minute track takes a few minutes on a normal laptop CPU; AI drum parts add roughly 10 minutes more. The app shows a time estimate that learns your machine.
 
@@ -23,7 +23,7 @@ Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
 The app opens at <http://127.0.0.1:8765>. Drop in a song and press **Split & analyze**.
 
-Run from source instead: `python3.12 -m venv .venv`, activate it, `pip install -r requirements.txt`, then `python -m uvicorn app.server:app --port 8765`.
+Run from source instead: `python3.13 -m venv .venv`, activate it, `pip install -r requirements.txt`, then `python -m uvicorn app.server:app --port 8765`.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source components and model download sources.
 
@@ -39,13 +39,13 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source compone
 
 
 ## Install — macOS (Apple Silicon or Intel)
-1. Install Python 3.12 (3.10–3.13 work) from python.org (the macOS universal installer). Python 3.14 is too new for torch.
+1. Install Python from https://www.python.org/downloads/ (3.10–3.14 all work; 3.12 or 3.13 recommended; the macOS universal installer). Then open Applications > Python 3.x and double-click **Install Certificates.command** (lets Python download the AI models).
 2. Unzip `StemLab-mac.zip`. **First run only:** right-click `setup.command` > **Open** > Open (Gatekeeper warns about files from the internet). If macOS still blocks it: System Settings > Privacy & Security > "Open Anyway", or run `xattr -dr com.apple.quarantine <the StemLab folder>` in Terminal.
 3. `setup.command` creates `.venv` and installs the packages (several minutes). Then double-click `StemLab.command` (right-click > Open the first time) — it starts the server and opens http://127.0.0.1:8765 in your browser. Close the Terminal window to stop.
 4. Separation uses the Apple Silicon GPU (MPS) when available and automatically falls back to the CPU if MPS fails; the header shows which device is used. (MPS support could not be tested where this was developed.)
 
 ## Install — Windows x64
-1. Install Python 3.12 (3.10–3.13 work) from python.org (tick "Add python.exe to PATH").
+1. Install Python 3.10–3.14 (3.12 or 3.13 recommended) from https://www.python.org/downloads/ (tick "Add python.exe to PATH").
 2. Double-click `setup.bat` (creates `.venv`, installs torch/demucs/etc.; several minutes).
 3. Double-click `StemLab.bat` — opens http://127.0.0.1:8765.
 
@@ -69,6 +69,9 @@ Results appear progressively: as soon as separation finishes the stems can be pl
 - UI: hero strip with the key figures (BPM, key + confidence, Camelot, Energy /10, current chord); sticky transport bar; each stem = header strip + full-width waveform + notes accordion. On phones/narrow windows the transport hides speed/click (use a wider window for those).
 Keyboard: Space play/pause; in the enlarged piano Esc closes and ←/→ shift the octave window.
 Jobs are stored in `workspace/` (override with env `STEMLAB_WORKSPACE`) and listed under Recent jobs with file name, date, BPM, key, Camelot, energy and status. `?job=<id>` opens a stored job.
+
+## v1.2.1
+- Python 3.14 is now supported (setup picks 3.13, 3.12, 3.14, 3.11, 3.10 in that order). An existing `.venv` made with an unsupported Python is recreated automatically.
 
 ## v1.2: as many stems as the track has
 - **Dynamic stem list**: Drums, Bass, Mid bass, Pad, Chords, Melody, Guitar, Piano, Vocals, SFX - only what is in the track. Empty ones are hidden; numbering, exports, zip, `.als` and report follow.

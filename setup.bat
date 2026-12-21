@@ -3,19 +3,29 @@ setlocal
 cd /d "%~dp0"
 echo === StemLab setup ===
 set "PY="
-py -3 --version >nul 2>&1 && set "PY=py -3"
-if not defined PY ( python --version >nul 2>&1 && set "PY=python" )
+for %%V in (3.13 3.12 3.14 3.11 3.10) do (
+  if not defined PY (
+    py -%%V -c "import sys" >nul 2>&1 && set "PY=py -%%V"
+  )
+)
 if not defined PY (
-  echo Python 3.10 - 3.13 was not found. Install it from https://www.python.org/downloads/ ^(tick "Add python.exe to PATH"^) and run setup.bat again.
+  python -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,14) else 1)" >nul 2>&1 && set "PY=python"
+)
+if not defined PY (
+  echo.
+  echo Python 3.10 - 3.14 was not found.
+  echo Install it from https://www.python.org/downloads/ ^(any version from 3.10 to 3.14 works; 3.12 or 3.13 is recommended^).
+  echo Tick "Add python.exe to PATH" in the installer, then run setup.bat again.
   pause
   exit /b 1
 )
-%PY% -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,13) else 1)"
-if errorlevel 1 (
-  echo Unsupported Python version. StemLab needs Python 3.10 - 3.13 ^(3.14 has no torch wheels yet^).
-  %PY% --version
-  pause
-  exit /b 1
+echo Using: & %PY% --version
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" -c "import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,14) else 1)" >nul 2>&1
+  if errorlevel 1 (
+    echo The existing .venv was made with an unsupported Python. Recreating it...
+    rmdir /s /q ".venv"
+  )
 )
 if not exist ".venv\Scripts\python.exe" (
   echo Creating virtual environment...
