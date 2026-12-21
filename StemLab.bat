@@ -10,6 +10,7 @@ if not defined OKV (
   exit /b 1
 )
 echo Starting StemLab on http://127.0.0.1:8765  ^(close this window to stop^)
-start "" "http://127.0.0.1:8765"
+echo First start can take up to a minute. The browser opens by itself when StemLab is ready.
+start "" /b powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 180;$i++){try{Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:8765/api/engines ^| Out-Null; Start-Process http://127.0.0.1:8765; break}catch{Start-Sleep 1}}"
 ".venv\Scripts\python.exe" -m uvicorn app.server:app --host 127.0.0.1 --port 8765
 pause

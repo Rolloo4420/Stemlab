@@ -14,5 +14,10 @@ else
 fi
 echo "Starting StemLab on http://127.0.0.1:8765  (close this window to stop)"
 export PYTORCH_ENABLE_MPS_FALLBACK=1   # harmless; macOS 11 has no MPS, StemLab then uses the CPU on its own
-( sleep 2; open "http://127.0.0.1:8765" ) &
+echo "First start can take up to a minute. The browser opens by itself when StemLab is ready."
+( for i in $(seq 1 180); do
+    if curl -s -o /dev/null http://127.0.0.1:8765/api/engines; then open "http://127.0.0.1:8765"; exit 0; fi
+    sleep 1
+  done
+  echo "StemLab did not start within 3 minutes. Look for an error message above in this window." ) &
 exec $RUNARCH $RUNPY -m uvicorn app.server:app --host 127.0.0.1 --port 8765
