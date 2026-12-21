@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StemLab - split any song into 7 stems, free on your laptop</title>
+<meta name="description" content="StemLab splits a song into 7 stems and shows BPM, key, scale, chords and the notes each stem plays. Free, runs on your own laptop, nothing is uploaded.">
+<style>
+:root{--bg:#0b0d14;--surface:#141826;--surface-2:#1b2133;--line:#2a3148;--text:#eef1fa;--text-2:#a9b0c3;--accent:#4cc3ff;--accent-2:#2a8fd0;--good:#5be3a0}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(1200px 500px at 50% -120px,#18223d 0,transparent 70%),var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+.wrap{max-width:1040px;margin:0 auto;padding:0 20px}
+header{padding:22px 0}
+.logo{font-weight:800;font-size:24px;letter-spacing:.2px}.logo b{color:var(--accent)}
+.hero{text-align:center;padding:36px 0 18px}
+h1{font-size:clamp(30px,5.2vw,52px);line-height:1.12;margin:0 0 14px;letter-spacing:-.5px}
+.pitch{font-size:clamp(17px,2.2vw,21px);color:var(--text-2);max-width:700px;margin:0 auto 26px}
+.dl{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin:8px 0 10px}
+.btn{display:inline-flex;flex-direction:column;align-items:center;gap:2px;min-width:250px;padding:16px 26px;border-radius:14px;text-decoration:none;font-weight:700;font-size:19px;color:#04121c;background:linear-gradient(180deg,#6fd0ff,var(--accent-2));box-shadow:0 8px 26px rgba(76,195,255,.22);transition:transform .12s,box-shadow .12s}
+.btn small{font-weight:500;font-size:13px;opacity:.8}
+.btn:hover{transform:translateY(-2px);box-shadow:0 12px 30px rgba(76,195,255,.32)}
+.btn:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.sub{color:var(--text-2);font-size:14px;margin:6px 0 0}
+.shot{margin:34px auto 10px;max-width:1000px;border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+.shot img{display:block;width:100%;height:auto}
+h2{font-size:28px;margin:54px 0 18px;text-align:center}
+.feat{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;padding:0;margin:0;list-style:none}
+.feat li{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.feat strong{display:block;margin-bottom:2px}
+.feat span{color:var(--text-2);font-size:15px}
+.steps{counter-reset:s;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;padding:0;list-style:none;margin:0}
+.steps li{counter-increment:s;background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:18px 18px 18px 64px;position:relative}
+.steps li::before{content:counter(s);position:absolute;left:16px;top:16px;width:34px;height:34px;border-radius:50%;background:var(--accent);color:#04121c;font-weight:800;display:grid;place-items:center}
+.steps code{background:#0b0d14;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:14px}
+.cta{text-align:center;margin:50px 0 10px}
+footer{border-top:1px solid var(--line);margin-top:56px;padding:26px 0 40px;color:var(--text-2);font-size:14px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><span class="logo">Stem<b>Lab</b></span></header>
+  <section class="hero">
+    <h1>Split any song into 7 stems.<br>See exactly what it plays.</h1>
+    <p class="pitch">BPM, key, scale, chords and the notes of every stem - on your own laptop. Free, and nothing is ever uploaded.</p>
+    <div class="dl">
+      <a class="btn" href="docs/downloads/StemLab-v1.1-windows.zip">Download for Windows<small>StemLab-v1.1-windows.zip</small></a>
+      <a class="btn" href="docs/downloads/StemLab-v1.1-mac.zip">Download for Mac<small>StemLab-v1.1-mac.zip</small></a>
+    </div>
+    <p class="sub">Needs Python 3.12 and about 3 GB of space. <a href="docs/StemLab-Guide.pdf">Read the guide (PDF)</a></p>
+    <div class="shot"><img src="docs/screenshot.png" width="1280" height="900" alt="StemLab showing the detected scale, tempo, key, chord progression and a piano of the scale notes"></div>
+  </section>
+
+  <h2>What you get</h2>
+  <ul class="feat">
+    <li><strong>7 stems</strong><span>Drums, Bass, Mid bass, Pads, Melody, Vocals and SFX as 24-bit WAV, plus kick / snare / hats (and toms / cymbals with the AI drum model).</span></li>
+    <li><strong>BPM, key, scale and chords</strong><span>Tempo with a beat grid, key with Camelot, the scale the track follows, and a bar-aligned chord strip.</span></li>
+    <li><strong>Notes per stem, on a piano</strong><span>See which notes each part plays and which fit the key, so new parts you write match.</span></li>
+    <li><strong>MIDI for every pitched stem</strong><span>Audio-to-MIDI for bass, pads, melody and vocals, plus a chords MIDI.</span></li>
+    <li><strong>Ableton-ready exports</strong><span>Stems start at bar 1, named with BPM and key; transpose, quantize, export to a folder or an experimental .als project.</span></li>
+    <li><strong>Free, on your own laptop</strong><span>Windows and Mac. Everything runs locally and nothing is uploaded; models download once.</span></li>
+  </ul>
+
+  <h2>Install in 3 steps</h2>
+  <ol class="steps">
+    <li><strong>Download</strong><br>Get the zip for your system above and unzip it. Install <a href="https://www.python.org/downloads/">Python 3.12</a> if you don't have it.</li>
+    <li><strong>Set up once</strong><br>Windows: double-click <code>setup.bat</code>.<br>Mac: right-click <code>setup.command</code> &rarr; Open.</li>
+    <li><strong>Start</strong><br>Double-click <code>StemLab.bat</code> (Windows) or <code>StemLab.command</code> (Mac), then drop in a song.</li>
+  </ol>
+
+  <div class="cta">
+    <div class="dl">
+      <a class="btn" href="docs/downloads/StemLab-v1.1-windows.zip">Download for Windows<small>StemLab-v1.1-windows.zip</small></a>
+      <a class="btn" href="docs/downloads/StemLab-v1.1-mac.zip">Download for Mac<small>StemLab-v1.1-mac.zip</small></a>
+    </div>
+  </div>
+  <footer>
+    <a href="docs/StemLab-Guide.pdf">Guide (PDF)</a> &middot; <a href="https://github.com/Rolloo4420/stemlab">Source on GitHub</a> &middot; <a href="https://github.com/Rolloo4420/stemlab/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>
+  </footer>
+</div>
+</body>
+</html>
