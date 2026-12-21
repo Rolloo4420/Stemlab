@@ -14,7 +14,7 @@ DEFAULT_CPU = {"load": 0.03, "demucs": 1.3, "demucs_ft": 3.9, "roformer": 4.0, "
 DEVICE_MULT = {"cuda": 0.2, "mps": 0.45}
 DEVICE_STAGES = ("demucs", "demucs_ft", "roformer", "drumsep")      # stages that use the GPU when there is one
 LABELS = {"load": "Loading", "demucs": "Separating", "demucs_ft": "Separating (high quality)", "roformer": "Vocal model",
-          "quick": "Quick separation", "dsp": "Splitting pads / melody", "write": "Writing stems", "drumsep": "AI drum parts",
+          "quick": "Quick separation", "dsp": "Splitting pads / chords / melody", "write": "Writing stems", "drumsep": "AI drum parts",
           "previews": "Preview audio", "analyze": "Analysis"}
 
 
@@ -31,7 +31,7 @@ def stage_key_of(text: str) -> str:
         return "demucs"
     if t.startswith("quick separation"):
         return "quick"
-    if "pads / melody" in t:
+    if "pads / chords / melody" in t or "pads / melody" in t:
         return "dsp"
     if t.startswith("writing stems"):
         return "write"

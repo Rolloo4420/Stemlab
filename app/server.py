@@ -289,13 +289,20 @@ def _audio_duration(path: Path) -> Optional[float]:
         return None
 
 
+def _preview_path(d: Path, sid: str) -> Path:
+    if sid in SUB_IDS:
+        return d / "previews" / f"{separation.SUB_PARENT[sid]}_{sid}.mp3"
+    return d / "previews" / (Path(separation.STEM_FILES[sid]).stem + ".mp3")
+
+
 def make_previews(d: Path, ids: Optional[List[str]] = None) -> None:
     """Compressed playback copies of the stems (previews/NN_id.mp3). Failures are not fatal: the player falls back to the WAV."""
     out = d / "previews"
 
     def one(sid: str):
-        src = d / "stems" / separation.STEM_FILES[sid]
-        dst = out / (src.stem + ".mp3")
+        src = _stem_path(d, sid)
+        dst = _preview_path(d, sid)
+        out.mkdir(exist_ok=True)
         if src.exists() and not dst.exists():
             try:
                 media.encode_preview(src, dst)
@@ -540,18 +547,20 @@ def set_settings(job_id: str, req: JobSettings):
     return out
 
 
-SUB_IDS = [sid for sid, _ in separation.SUB_STEMS]
+SUB_IDS = [sid for sid, _ in separation.ALL_SUBS]      # drum parts + lead / backing vocals (nested rows)
 
 
 def _default_export_ids(d: Path) -> List[str]:
     """All stems except the ones flagged empty in this track (nothing useful to drop into a DAW)."""
     empty = set()
+    info = {}
     try:
         info = read_json(d / "stems.json")
         empty = {st["id"] for st in info.get("stems", []) if st.get("empty")}
     except Exception:
         pass
-    return [x for x in STEM_IDS if x not in empty]
+    present = set(st["id"] for st in info.get("stems", [])) if info else set(STEM_IDS)
+    return [x for x in STEM_IDS if x not in empty and x in present]
 
 
 def _stem_id(name: str, allow_sub: bool = False) -> str:
@@ -563,19 +572,45 @@ def _stem_id(name: str, allow_sub: bool = False) -> str:
 
 
 def _stem_path(d: Path, sid: str) -> Path:
-    return d / "stems" / (f"drums/{sid}.wav" if sid in SUB_IDS else separation.STEM_FILES[sid])
+    return d / "stems" / (f"{separation.SUB_PARENT[sid]}/{sid}.wav" if sid in SUB_IDS else separation.STEM_FILES[sid])
+
+
+def _index_map(d: Path) -> dict:
+    """Stem id -> the number shown in the app (dynamic: stems that are really in the track first). Falls back to the fixed order."""
+    try:
+        return {st["id"]: st["index"] for st in read_json(d / "stems.json").get("stems", [])}
+    except Exception:
+        return {sid: i + 1 for i, sid in enumerate(STEM_IDS)}
+
+
+def _label(d: Path, sid: str, idx: dict) -> str:
+    """File label of a stem or part in exports: `04_pad`, `01_drums_kick`."""
+    if sid in STEM_IDS:
+        return f"{idx.get(sid, STEM_IDS.index(sid) + 1):02d}_{sid}"
+    par = separation.SUB_PARENT[sid]
+    return f"{idx.get(par, 1):02d}_{par}_{sid}"
+
+
+def _nice_name(sid: str, idx: dict) -> tuple:
+    """(number, human label) of a stem or part for names like `04 Pad - track - 120bpm - Am.wav`."""
+    labels = dict(separation.STEMS)
+    if sid in STEM_IDS:
+        return idx.get(sid, STEM_IDS.index(sid) + 1), labels[sid]
+    par = separation.SUB_PARENT[sid]
+    sl = dict(separation.ALL_SUBS)[sid].split(" / ")[0].split(" (")[0]
+    return idx.get(par, 1), f"{labels[par]} {sl}"
 
 
 @app.get("/api/jobs/{job_id}/stems/{name}")
 def get_stem(job_id: str, name: str):
     d = _job_dir(job_id)
     if name.endswith(".preview.mp3"):
-        sid = _stem_id(name[:-len(".preview.mp3")])
-        mp = d / "previews" / (Path(separation.STEM_FILES[sid]).stem + ".mp3")
+        sid = _stem_id(name[:-len(".preview.mp3")], allow_sub=True)
+        mp = _preview_path(d, sid)
         if not mp.exists():
             if not _stem_path(d, sid).exists():
                 raise HTTPException(404, "Stem not ready")
-            make_previews(d, [sid])                           # jobs split before this version: made on first request, then cached
+            make_previews(d, [sid])                           # parts and jobs split before this version: made on first request, then cached
         if not mp.exists():
             raise HTTPException(404, "No preview")
         return FileResponse(mp, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
@@ -596,10 +631,96 @@ def get_stem(job_id: str, name: str):
     return FileResponse(p, media_type="audio/wav", filename=f"{track}_{sid}.wav")
 
 
+# ---- Vocals "Split" (lead / backing): on demand, own progress + cancel, cached on disk ----------------------------
+SPLITS: dict = {}                 # job_id -> {"status": running|done|error|cancelled, "progress", "stage", "method", "error", "warnings"}
+SPLIT_LOCK = threading.Lock()
+
+
+def _vocal_sub_info(d: Path) -> list:
+    return [x for x in analysis.sub_stem_entries(d / "stems") if x["parent"] == "vocals"]
+
+
+def _split_state(job_id: str, d: Path) -> dict:
+    st = SPLITS.get(job_id)
+    if st and st["status"] == "running":
+        return dict(st)
+    meta = d / "stems" / "vocals" / "meta.json"
+    if (d / "stems" / "vocals" / "lead.wav").exists() and (d / "stems" / "vocals" / "backing.wav").exists():
+        try:
+            method = read_json(meta).get("method")
+        except Exception:
+            method = "approx"
+        return {"status": "done", "progress": 1.0, "stage": "Done", "method": method, "parts": _vocal_sub_info(d),
+                "warnings": (st or {}).get("warnings", [])}
+    return dict(st) if st else {"status": "idle"}
+
+
+def _run_vocal_split(job_id: str, d: Path) -> None:
+    st = SPLITS[job_id]
+    cancel_key = "split:" + job_id
+
+    def progress(p: float, stage: str) -> None:
+        if cancel_key in CANCEL:
+            raise separation.Cancelled()
+        st["progress"], st["stage"] = round(max(0.0, min(1.0, p)), 3), stage
+
+    try:
+        import soundfile as sf
+        y, _ = sf.read(str(d / "stems" / separation.STEM_FILES["vocals"]), dtype="float32", always_2d=True)
+        parts, method = separation.vocal_parts(y.T, progress, lambda m: st["warnings"].append(m))
+        vd = d / "stems" / "vocals"
+        levels = separation.write_substems(parts, vd)
+        write_json(vd / "meta.json", {"method": method})
+        info = read_json(d / "stems.json")
+        info["sub_stems"] = [x for x in info.get("sub_stems", []) if x.get("parent") != "vocals"] + _vocal_sub_info(d)
+        info["vocal_split_method"] = method
+        write_json(d / "stems.json", info)
+        (d / "all_stems.zip").unlink(missing_ok=True)
+        st.update(status="done", progress=1.0, stage="Done", method=method, parts=_vocal_sub_info(d))
+    except separation.Cancelled:
+        shutil.rmtree(d / "stems" / "vocals", ignore_errors=True)
+        st.update(status="cancelled", stage="Cancelled")
+    except Exception as e:
+        traceback.print_exc()
+        st.update(status="error", stage="Failed", error=f"{type(e).__name__}: {e}")
+    finally:
+        CANCEL.discard(cancel_key)
+
+
+@app.post("/api/jobs/{job_id}/split/vocals")
+def split_vocals(job_id: str):
+    d = _job_dir(job_id)
+    if not _load_job(job_id).get("stems_ready"):
+        raise HTTPException(409, "Stems are not ready yet")
+    with SPLIT_LOCK:
+        cur = _split_state(job_id, d)
+        if cur["status"] in ("running", "done"):
+            return cur
+        SPLITS[job_id] = {"status": "running", "progress": 0.0, "stage": "Starting", "method": None, "warnings": []}
+        threading.Thread(target=_run_vocal_split, args=(job_id, d), daemon=True, name="stemlab-vsplit").start()
+    return dict(SPLITS[job_id])
+
+
+@app.get("/api/jobs/{job_id}/split/vocals")
+def split_vocals_status(job_id: str):
+    return _split_state(job_id, _job_dir(job_id))
+
+
+@app.post("/api/jobs/{job_id}/split/vocals/cancel")
+def split_vocals_cancel(job_id: str):
+    _job_dir(job_id)
+    st = SPLITS.get(job_id)
+    if not st or st["status"] != "running":
+        raise HTTPException(409, "No split is running")
+    CANCEL.add("split:" + job_id)
+    st["stage"] = "Cancelling…"
+    return {"ok": True}
+
+
 @app.get("/api/jobs/{job_id}/midi/{name}")
 def get_midi(job_id: str, name: str):
     sid = re.sub(r"\.mid$", "", name)
-    sid = _stem_id(name) if sid != "chords" else "chords"
+    sid = _stem_id(name) if sid != "chord_progression" else "chord_progression"
     p = _job_dir(job_id) / "midi" / f"{sid}.mid"
     if not p.exists():
         raise HTTPException(404, "No MIDI for this stem")
@@ -705,7 +826,7 @@ def _export_stem_file(d: Path, sid: str, fmt: str, n: int, work: Path, offset_s:
     if not src.exists():
         raise HTTPException(404, f"Stem {sid} not ready")
     wav = src
-    shift = bool(n and sid != "drums" and sid not in SUB_IDS)
+    shift = bool(n and sid != "drums" and separation.SUB_PARENT.get(sid) != "drums")
     if shift or offset_s:
         import soundfile as sf
         y, sr = sf.read(str(src), dtype="float32", always_2d=True)
@@ -730,7 +851,7 @@ def _export_midi(f: Path, ctx: dict, transpose: int, work: Path) -> Path:
             _transpose_midi(f, transpose, dst)
             return dst
         return f
-    chords = f.stem == "chords"
+    chords = f.stem == "chord_progression"
     analysis.rewrite_midi(f, dst, float(ctx["bpm"]), offset_s=ctx["offset"], shift_notes=transpose, nudge_s=ctx["nudge"] if chords else 0.0,
                           quant=ctx["quant"], strength=ctx["strength"], grid=ctx["grid"], quantize=not chords)
     return dst
@@ -769,16 +890,17 @@ def export(job_id: str, stems: str = "", fmt: str = "wav", midi: int = 1, report
     work = Path(tempfile.mkdtemp(prefix="stemlab_export_"))
     try:
         track = job.get("name", "track")
+        idx = _index_map(d)
         zpath = work / "export.zip"
         sfx = f"_{transpose:+d}st" if transpose else ""
         with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED) as zf:
             for sid in ids:
                 f = _export_stem_file(d, sid, fmt, transpose, work, ctx["offset"])
-                label = f"{separation.STEM_FILES[sid][:-4]}" if sid in STEM_IDS else f"01_drums_{sid}"
+                label = _label(d, sid, idx)
                 zf.write(f, f"stems/{label}{sfx}.{fmt}")
             if midi:
                 for f in sorted((d / "midi").glob("*.mid")):
-                    if f.stem != "chords" and f.stem not in ids:
+                    if f.stem != "chord_progression" and f.stem not in ids:
                         continue
                     zf.write(_export_midi(f, ctx, transpose, work), f"midi/{f.stem}{sfx}.mid")
             if report and ctx["rep"] is not None:
@@ -814,13 +936,15 @@ def export_als(job_id: str, stems: str = "", midi: int = 1, transpose: int = 0, 
     track = job.get("name", "track")
     proj = f"{_safe_name(track)} Project"
     labels = dict(separation.STEMS)
+    idx = _index_map(d)
     work = Path(tempfile.mkdtemp(prefix="stemlab_als_"))
     try:
         import soundfile as sf
         audio, midi_tracks, files, longest = [], [], [], 0.0
         for sid in ids:
             f = _export_stem_file(d, sid, "wav", transpose, work, ctx["offset"])
-            nm = (f"{STEM_IDS.index(sid) + 1:02d} {labels[sid]}" if sid in STEM_IDS else f"Drums {sid}")
+            n_, l_ = _nice_name(sid, idx)
+            nm = f"{n_:02d} {l_}"
             rel = f"Samples/Imported/{_safe_name(nm)}.wav"
             info = sf.info(str(f))
             longest = max(longest, info.duration)
@@ -828,11 +952,11 @@ def export_als(job_id: str, stems: str = "", midi: int = 1, transpose: int = 0, 
             files.append((f, f"{proj}/{rel}"))
         if midi:
             for f in sorted((d / "midi").glob("*.mid")):
-                if f.stem != "chords" and f.stem not in ids:
+                if f.stem != "chord_progression" and f.stem not in ids:
                     continue
                 notes = als.midi_notes(_export_midi(f, ctx, transpose, work))
                 if notes:
-                    nm = "Chords MIDI" if f.stem == "chords" else f"{labels[f.stem]} MIDI"
+                    nm = "Chord progression MIDI" if f.stem == "chord_progression" else f"{labels[f.stem]} MIDI"
                     midi_tracks.append({"name": nm, "notes": notes})
         xml = als.build_als_xml(bpm, audio, midi_tracks, longest * bpm / 60.0)
         alsf = work / "project.als"
@@ -954,28 +1078,25 @@ def export_to_folder(job_id: str, req: FolderExport):
     dest = export_root() / _safe_name(track)
     dest.mkdir(parents=True, exist_ok=True)
     labels = dict(separation.STEMS)
-    sub_labels = dict(separation.SUB_STEMS)
+    idx = _index_map(d)
     work = Path(tempfile.mkdtemp(prefix="stemlab_export_"))
     written = []
     try:
         for sid in ids:
             f = _export_stem_file(d, sid, req.fmt, req.transpose, work, ctx["offset"])
-            if sid in STEM_IDS:
-                idx, label = STEM_IDS.index(sid) + 1, labels[sid]
-            else:
-                idx, label = 1, "Drums " + sub_labels[sid].split(" / ")[0].split(" (")[0]
-            name = export_filename(idx, label, track, bpm, key, req.fmt)
+            n_, label = _nice_name(sid, idx)
+            name = export_filename(n_, label, track, bpm, key, req.fmt)
             shutil.copyfile(f, dest / name)
             written.append(name)
         if req.midi:
             for f in sorted((d / "midi").glob("*.mid")):
-                if f.stem != "chords" and f.stem not in ids:
+                if f.stem != "chord_progression" and f.stem not in ids:
                     continue
                 src = _export_midi(f, ctx, req.transpose, work)
-                if f.stem == "chords":
-                    name = export_filename(8, "Chords", track, bpm, key, "mid")
+                if f.stem == "chord_progression":
+                    name = export_filename(len(idx) + 1, "Chord progression", track, bpm, key, "mid")
                 else:
-                    name = export_filename(STEM_IDS.index(f.stem) + 1, labels[f.stem] + " MIDI", track, bpm, key, "mid")
+                    name = export_filename(_nice_name(f.stem, idx)[0], labels[f.stem] + " MIDI", track, bpm, key, "mid")
                 shutil.copyfile(src, dest / name)
                 written.append(name)
         if req.report and rep is not None:
@@ -1008,6 +1129,8 @@ def get_zip(job_id: str):
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
             for f in sorted((d / "stems").glob("*.wav")):
                 zf.write(f, f"stems/{f.name}")
+            for f in sorted((d / "stems").glob("*/*.wav")):                       # drum parts, lead / backing vocals
+                zf.write(f, f"stems/{f.parent.name}/{f.name}")
             for f in sorted((d / "midi").glob("*.mid")):
                 zf.write(f, f"midi/{f.name}")
             zf.write(d / "report.json", "report.json")

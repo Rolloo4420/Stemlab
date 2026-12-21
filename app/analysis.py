@@ -13,7 +13,7 @@ import soundfile as sf
 import mido
 
 from . import scales
-from .separation import STEMS, STEM_FILES, SILENT_DB, SUB_STEMS, BAND_SUB_IDS
+from .separation import STEMS, STEM_FILES, SILENT_DB, SUB_STEMS, BAND_SUB_IDS, VOCAL_SUBS, SUB_PARENT, present_stems
 
 ASR = 22050
 AHOP = 512
@@ -32,7 +32,8 @@ MIN_NOTE_SEC = 0.06
 # per-stem MIDI ranges for the transcription (inclusive low, exclusive high) and polyphony
 STEM_RANGE = {
     "bass": (24, 55, 1), "midbass": (36, 69, 1), "melody": (48, 93, 1),
-    "vocals": (40, 96, 1), "pads": (36, 96, 4), "sfx": (36, 108, 4),
+    "vocals": (40, 96, 1), "pad": (36, 96, 4), "chords": (36, 96, 4), "guitar": (40, 88, 4), "piano": (28, 100, 6),
+    "sfx": (36, 108, 4),
 }
 
 
@@ -1079,7 +1080,8 @@ def analyze_drums(drums: np.ndarray, duration: float, kick: Optional[np.ndarray]
 
 
 # ---------------------------------------------------------------- orchestration
-STEM_COLORS = {"drums": "#ff5d5d", "bass": "#ff9f43", "midbass": "#f6d743", "pads": "#4cd68a",
+STEM_COLORS = {"drums": "#ff5d5d", "bass": "#ff9f43", "midbass": "#f6d743", "pad": "#4cd68a", "chords": "#2fbf9b",
+               "guitar": "#c9a227", "piano": "#7a8cff",
                "melody": "#3fb8ff", "vocals": "#b57bff", "sfx": "#ff6fb5"}
 
 
@@ -1108,37 +1110,54 @@ def sub_share(y: np.ndarray, sr: int = 44100) -> float:
     return float(spec[f < SUB_HEAVY_HZ].sum() / tot) if tot > 0 else 0.0
 
 
+def sub_stem_entries(stem_dir: Optional[Path], sub_levels: Optional[dict] = None, band_default: bool = True) -> list:
+    """Nested rows under a stem (drum parts under Drums, Lead / Backing under Vocals): whatever part files exist on disk."""
+    subs = []
+    have_dir = stem_dir is not None and (stem_dir / "drums").is_dir()
+    for sid, label in list(SUB_STEMS) + list(VOCAL_SUBS):
+        parent = SUB_PARENT[sid]
+        f = stem_dir / parent / f"{sid}.wav" if stem_dir is not None else None
+        exists = bool(f and f.exists())
+        if parent == "drums":
+            if have_dir and not exists:
+                continue                                # the drum-parts method did not produce this part (band split: no toms / cymbals)
+            if not have_dir and sid not in BAND_SUB_IDS:
+                continue
+        elif not exists:
+            continue
+        peaks, db = [], (sub_levels or {}).get(f"sub_{sid}")
+        if exists:
+            d, _ = sf.read(str(f), dtype="float32", always_2d=True)
+            peaks = waveform_peaks(d.T, 600)
+            if db is None:
+                db = 20 * np.log10(float(np.sqrt(np.mean(d.astype(np.float64) ** 2) + 1e-20)) + 1e-12)
+        subs.append({"id": sid, "label": label, "parent": parent, "file": f"{parent}/{sid}.wav", "color": STEM_COLORS[parent],
+                     "peaks": peaks, "rms_db": round(float(db if db is not None else -99), 1)})
+    return subs
+
+
 def base_stem_reports(stems: Dict[str, np.ndarray], levels: Dict[str, float], sub_levels: Optional[dict] = None,
                       stem_dir: Optional[Path] = None) -> dict:
-    """What the UI needs as soon as separation is finished (before any analysis)."""
-    rows = []
-    en = {sid: float(np.mean(np.square(stems[sid], dtype=np.float64))) for sid, _ in STEMS}
+    """What the UI needs as soon as separation is finished (before any analysis). Only stems that exist are listed
+    (the Quick engine has no guitar / piano); stems that are empty in this track are flagged and numbered after the others."""
+    present = present_stems(stems)
+    en = {sid: float(np.mean(np.square(stems[sid], dtype=np.float64))) for sid, _ in present}
     tot_en = sum(en.values()) or 1e-20
     from . import perf
 
     def row(item):
-        i, (sid, label) = item
+        sid, label = item
         share = en[sid] / tot_en
         empty = bool(levels[sid] < EMPTY_DB or share < EMPTY_MIX_SHARE)
-        return {"id": sid, "index": i + 1, "label": label, "file": STEM_FILES[sid], "color": STEM_COLORS[sid],
+        return {"id": sid, "label": label, "file": STEM_FILES[sid], "color": STEM_COLORS[sid],
                 "rms_db": round(float(levels[sid]), 1), "empty": empty, "mix_share": round(share, 4),
                 "sub_heavy": bool(not empty and sub_share(stems[sid]) > SUB_HEAVY_SHARE),
                 "peaks": waveform_peaks(stems[sid]), "pending": True}
-    rows = perf.pmap(row, list(enumerate(STEMS)))
-    subs = []
-    have_dir = stem_dir is not None and (stem_dir / "drums").is_dir()
-    for sid, label in SUB_STEMS:
-        peaks = []
-        if have_dir and not (stem_dir / "drums" / f"{sid}.wav").exists():
-            continue                                    # the drum-parts method did not produce this part (band split: no toms / cymbals)
-        if not have_dir and sid not in BAND_SUB_IDS:
-            continue
-        if stem_dir is not None and (stem_dir / "drums" / f"{sid}.wav").exists():
-            d, _ = sf.read(str(stem_dir / "drums" / f"{sid}.wav"), dtype="float32", always_2d=True)
-            peaks = waveform_peaks(d.T, 600)
-        subs.append({"id": sid, "label": label, "file": f"drums/{sid}.wav", "color": STEM_COLORS["drums"], "peaks": peaks,
-                     "rms_db": round(float((sub_levels or {}).get(f"sub_{sid}", -99)), 1)})
-    return {"duration": round(stems["drums"].shape[1] / 44100, 2), "stems": rows, "sub_stems": subs}
+    rows = perf.pmap(row, present)
+    for k, r in enumerate([r for r in rows if not r["empty"]] + [r for r in rows if r["empty"]]):
+        r["index"] = k + 1                                    # dynamic numbering: tracks that are really there come first
+    return {"duration": round(stems["drums"].shape[1] / 44100, 2), "stems": rows,
+            "sub_stems": sub_stem_entries(stem_dir, sub_levels)}
 
 
 def _write_json(path: Path, obj) -> None:
@@ -1162,7 +1181,7 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
     flush()
     from . import perf
     # one resample per stem (in threads), shared by every stage below
-    names = [sid for sid, _ in STEMS]
+    names = [r["id"] for r in base["stems"]]
     y22 = dict(zip(names + ["mix"], perf.pmap(lambda a: mark22(_mono22(a)), [stems[k] for k in names] + [mix])))
     empty_ids = {r["id"] for r in base["stems"] if r["empty"]}
     zero22 = mark22(np.zeros_like(y22["bass"]))
@@ -1202,10 +1221,10 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
     progress(0.14, "Detecting chords")
     midi_dir = job_dir / "midi"
     midi_dir.mkdir(parents=True, exist_ok=True)
-    chord_src = mark22(pick22("bass") + pick22("midbass") + pick22("pads") + pick22("melody"))    # mix minus drums, vocals, sfx
+    chord_src = mark22(sum(pick22(k) for k in names if k not in ("drums", "vocals", "sfx")))    # mix minus drums, vocals, sfx
     chords = analyze_chords(chord_src, mark22(pick22("bass") + pick22("midbass")), tempo["grid"], duration)
-    if write_chord_midi(chords["segments"], bpm_x, midi_dir / "chords.mid"):
-        chords["midi"] = "chords.mid"
+    if write_chord_midi(chords["segments"], bpm_x, midi_dir / "chord_progression.mid"):
+        chords["midi"] = "chord_progression.mid"
     key = resolve_key(key, chords.get("bass_pcs"), chords)
     report["key"] = key
     if on_info:
@@ -1221,8 +1240,8 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
         d, _ = sf.read(str(kp), dtype="float32", always_2d=True)
         sub_kick = d.T
     scale_events: Dict[str, List[dict]] = {}
-    for i, (sid, label) in enumerate(STEMS):
-        progress(0.2 + 0.78 * i / len(STEMS), f"Analyzing notes: {label}")
+    for i, (sid, label) in enumerate([(r["id"], r["label"]) for r in base["stems"]]):
+        progress(0.2 + 0.78 * i / len(names), f"Analyzing notes: {label}")
         rep = report["stems"][i]
         rep.update({"peaks": base["stems"][i]["peaks"], "midi": None, "events": []})
         if sid == "drums":
@@ -1267,6 +1286,9 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
 def load_stems(stem_dir: Path) -> Dict[str, np.ndarray]:
     out = {}
     for sid, _ in STEMS:
-        d, _sr = sf.read(str(stem_dir / STEM_FILES[sid]), dtype="float32", always_2d=True)
+        f = stem_dir / STEM_FILES[sid]
+        if not f.exists():                       # guitar / piano are only written by the Demucs engine
+            continue
+        d, _sr = sf.read(str(f), dtype="float32", always_2d=True)
         out[sid] = d.T
     return out

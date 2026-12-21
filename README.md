@@ -1,13 +1,13 @@
 # StemLab
 
-**Split any song into 7 stems and see exactly what it plays — free, on your own laptop, nothing uploaded.**
+**Split any song into as many stems as it has and see exactly what it plays — free, on your own laptop, nothing uploaded.**
 
 ![StemLab](docs/screenshot.png)
 
-StemLab splits a track into **Drums, Bass, Mid bass, Pads, Melody, Vocals and SFX**, detects the **BPM, key, scale and chords**, shows the **notes each stem plays on a piano**, writes **MIDI**, and exports **Ableton-ready** files. It runs entirely offline on your computer (the AI models download once).
+StemLab splits a track into **as many stems as it has**: **Drums, Bass, Mid bass, Pad, Chords, Melody, Guitar, Piano, Vocals and SFX** (stems that are not in your track are hidden under "Not in this track"; Guitar and Piano come from the AI 6-stem model, so not with the Quick engine). **Split drums** shows kick / snare / hats (toms / cymbals with the AI drum model) as full rows under Drums; **Split vocals** makes Lead / Backing, detects the **BPM, key, scale and chords**, shows the **notes each stem plays on a piano**, writes **MIDI**, and exports **Ableton-ready** files. It runs entirely offline on your computer (the AI models download once).
 
 ## Download
-Download **[StemLab-v1.1-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.1-windows.zip)** or **[StemLab-v1.1-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.1-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
+Download **[StemLab-v1.2-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2-windows.zip)** or **[StemLab-v1.2-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.2-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
 Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
 ## Requirements
@@ -57,8 +57,8 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source compone
 ## Use
 Drop one or **several** audio files (wav, mp3, flac, ogg, m4a, aac, aif/aiff — anything soundfile can't read is decoded with the bundled ffmpeg from `imageio-ffmpeg`), choose an engine (and Quality for Demucs), press **Split & analyze**: one job per file, queued one after another.
 
-Results appear progressively: as soon as separation finishes the 7 stems can be played/downloaded; BPM, key, energy, chords and per-stem notes fill in while analysis continues.
-- **Scale** (top strip): `app/scales.py` scores 12 scales (major, natural/harmonic/melodic minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, major/minor pentatonic, blues) on every tonic from the note *events* of the pitched stems (bass, mid bass, pads, melody, vocals; bass overtones discounted), plus tonic evidence from bass, chords and the key finder. Reports fit %, runner-ups, deciding notes, safe notes and a confidence label (Confirmed only when the notes that separate it from the runner-up are clearly played). Stored under `scale` in report.json; `POST /api/jobs/{id}/settings {"scale":"D# lydian"|"auto"}` overrides it. In/out-of-key colouring, the scale piano and export file names (`...-D#Lydian`) follow the effective scale.
+Results appear progressively: as soon as separation finishes the stems can be played/downloaded; BPM, key, energy, chords and per-stem notes fill in while analysis continues.
+- **Scale** (top strip): `app/scales.py` scores 12 scales (major, natural/harmonic/melodic minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, major/minor pentatonic, blues) on every tonic from the note *events* of the pitched stems (bass, mid bass, pad, chords, melody, guitar, piano, vocals; bass overtones discounted), plus tonic evidence from bass, chords and the key finder. Reports fit %, runner-ups, deciding notes, safe notes and a confidence label (Confirmed only when the notes that separate it from the runner-up are clearly played). Stored under `scale` in report.json; `POST /api/jobs/{id}/settings {"scale":"D# lydian"|"auto"}` overrides it. In/out-of-key colouring, the scale piano and export file names (`...-D#Lydian`) follow the effective scale.
 - **Overview**: BPM (½×/2× chips), key + Camelot, **compatible keys** (Camelot neighbours ±1 and relative), **energy 1–10**, scale piano.
 - **Chords**: beat-synchronous chroma (mix minus drums/vocals/SFX) matched against major / minor / 7 / m7 / maj7 / sus2 / sus4 templates, Viterbi-smoothed. Shows the progression ("Am – F – C – G"), a bar-aligned chord strip, the current chord big during playback, and a **chords MIDI** download.
 - **Notes per stem** with chips and a mini piano: only used keys are coloured (stronger = used more); mini pianos show the used range padded to whole octaves (max 3, pitch-class view 2); **Enlarge** shows the full used range (or all 88 keys). Yellow keys = sounding at the playhead (also when paused).
@@ -69,6 +69,12 @@ Results appear progressively: as soon as separation finishes the 7 stems can be 
 - UI: hero strip with the key figures (BPM, key + confidence, Camelot, Energy /10, current chord); sticky transport bar; each stem = header strip + full-width waveform + notes accordion. On phones/narrow windows the transport hides speed/click (use a wider window for those).
 Keyboard: Space play/pause; in the enlarged piano Esc closes and ←/→ shift the octave window.
 Jobs are stored in `workspace/` (override with env `STEMLAB_WORKSPACE`) and listed under Recent jobs with file name, date, BPM, key, Camelot, energy and status. `?job=<id>` opens a stored job.
+
+## v1.2: as many stems as the track has
+- **Dynamic stem list**: Drums, Bass, Mid bass, Pad, Chords, Melody, Guitar, Piano, Vocals, SFX - only what is in the track. Empty ones are hidden; numbering, exports, zip, `.als` and report follow.
+- **Split drums / Hide parts**: kick, snare, hats (+ toms, cymbals with the AI drum model) as full rows (M / S / volume / WAV / drag). While shown they replace the Drums row in playback; M / S / volume on Drums act on all parts.
+- **Split vocals**: Lead / Backing, on demand, with progress and Cancel, cached in `stems/vocals/`. Uses the `mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt` model (audio-separator, ~913 MB, downloaded from GitHub on first use) and falls back to an **approximate** centre / sides split (clearly labelled) when it is unavailable. Lead + Backing = Vocals. API: `POST/GET /api/jobs/{id}/split/vocals`, `POST .../split/vocals/cancel`.
+- Jobs split with v1.1 (stem id `pads`) are not opened by v1.2: split them again.
 
 ## Workflow features (v1.1)
 - **Original row + A/B**: the uploaded track gets its own row at the top, playable **right after upload** (before the stems exist). The *Listen to* switch (or the **A** key) flips between the stems mix (with your mute/solo/volume) and the untouched original.
@@ -108,14 +114,16 @@ Demucs gives drums, bass, other, vocals, guitar, piano. Then (STFT soft masks, s
 - Mid bass = harmonic 80–320 Hz of the "music" (other+guitar+piano) only; in Quick, the harmonic 200–320 Hz band.
 - Stems flagged **Sub-heavy** (>80% of energy below 120 Hz) are hard to hear on laptop speakers; use headphones or the **Sub monitor** switch in the transport (playback only, never changes exports).
 - SFX = percussive part (HPSS) of the music: risers, impacts, noise.
-- Pads = sustained part (long time-median) of harmonic music above 320 Hz; Melody = the rest of that content.
+- Guitar and Piano are taken straight from htdemucs_6s (no longer merged into the music); Pad / Chords / Melody / Mid bass / SFX are derived from "other" only.
+- Pad = sustained part (long time-median) of harmonic music above 320 Hz. Chords = the non-sustained part where several notes sound at once (a pitch-class count - stabs, plucked / strummed chords; tonal short hits that HPSS calls percussive are rescued from SFX). Melody = the single-line rest. Approximate: Pad + Chords + Melody + SFX still add up to the music.
+- Stems that are empty in a track are hidden (a "Not in this track" line); numbers and export names follow the stems that are there. The chord-progression MIDI is now `chord_progression.mid` (`chords.mid` is the Chords stem).
 Cutoffs/kernel sizes are constants at the top of `app/separation.py`.
 
 ## Licence note
 The UI motion is adapted from the transitions.dev recipes (using them inside an app is allowed); the transitions.dev collection itself is not redistributed here.
 
 ## Limitations
-- Pads/melody/mid-bass/SFX are DSP splits on top of the AI model: approximate, with some bleed.
+- Pad/chords/melody/mid-bass/SFX are DSP splits on top of the AI model: approximate, with some bleed.
 - Note detection is approximate (harmonics can add spurious notes, SFX are mostly noise). Key detection can pick the relative major/minor; both are shown.
 - Browser playback decodes all stems in memory (long tracks use a lot of RAM).
 - Drums have no MIDI. Kick tuning is read from the kick's tonal tail (verified on synthetic F1/G1/A1 kicks); the Quick engine's drums stem has no tail, so it reports "not measurable".

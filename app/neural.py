@@ -2,6 +2,7 @@
 
   DrumSep   MDX23C-DrumSep-aufr33-jarredou.ckpt  (~438 MB)  kick / snare / toms / hh / ride / crash
   RoFormer  vocals_mel_band_roformer.ckpt        (~913 MB)  Mel-Band RoFormer vocals (Kimberley Jensen)
+  Karaoke   mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt (~913 MB)  lead vs backing vocals (on demand)
 
 Hosts (checked): both files come from GitHub releases, `github.com/nomadkaraoke/python-audio-separator/releases/download/
 model-configs/` (audio-separator's own mirror) with `github.com/TRvlvr/model_repo/releases/...` as its second choice for files
@@ -26,9 +27,11 @@ SR = 44100
 ROOT = Path(__file__).resolve().parent.parent
 DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
 VOCAL_MODEL = "vocals_mel_band_roformer.ckpt"
+KARAOKE_MODEL = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 MODEL_INFO = {
     DRUMSEP_MODEL: {"label": "DrumSep (MDX23C, aufr33 + jarredou)", "size_mb": 438},
     VOCAL_MODEL: {"label": "Mel-Band RoFormer vocals (Kimberley Jensen)", "size_mb": 913},
+    KARAOKE_MODEL: {"label": "Mel-Band RoFormer karaoke (aufr33 + viperx)", "size_mb": 913},
 }
 Progress = Callable[[float, str], None]
 _lock = threading.Lock()                 # one neural job at a time (they are memory hungry)
@@ -74,6 +77,7 @@ def status() -> dict:
     return {"package": package_available(),
             "drumsep": {"file": DRUMSEP_MODEL, "downloaded": model_present(DRUMSEP_MODEL), **MODEL_INFO[DRUMSEP_MODEL]},
             "roformer": {"file": VOCAL_MODEL, "downloaded": model_present(VOCAL_MODEL), **MODEL_INFO[VOCAL_MODEL]},
+            "karaoke": {"file": KARAOKE_MODEL, "downloaded": model_present(KARAOKE_MODEL), **MODEL_INFO[KARAOKE_MODEL]},
             "models_dir": str(models_dir())}
 
 
@@ -150,3 +154,13 @@ def vocals(mix: np.ndarray, progress: Progress, lo: float = 0.0, hi: float = 1.0
     if v is None:
         raise NeuralUnavailable("RoFormer output has no vocals file")
     return v
+
+
+def karaoke(vocals_stem: np.ndarray, progress: Progress, lo: float = 0.0, hi: float = 1.0) -> Dict[str, np.ndarray]:
+    """Karaoke model on the vocals stem -> {"lead", "backing"}. The model's "vocals" output is the lead voice; backing is
+    defined as vocals - lead so that lead + backing is exactly the vocals stem."""
+    r = _run(KARAOKE_MODEL, vocals_stem, progress, lo, hi, "Lead / backing vocals (karaoke model)")
+    lead = r.get("vocals")
+    if lead is None:
+        raise NeuralUnavailable("karaoke model output has no vocals file")
+    return {"lead": lead, "backing": (vocals_stem - lead).astype(np.float32)}

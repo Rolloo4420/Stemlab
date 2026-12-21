@@ -34,12 +34,15 @@ const S = {
 const FOLDER_APP = { mac: 'Finder', win: 'File Explorer', other: 'your file manager' };
 const DEVICE_LABEL = { cuda: 'GPU (CUDA)', mps: 'Apple Silicon GPU (MPS)', cpu: 'CPU' };
 const STEM_HELP = {
-  drums: 'Kicks, snares, hats and percussion — from the AI drums stem. Optional kick / snare / hats parts below.',
+  drums: 'Kicks, snares, hats and percussion — from the AI drums stem. “Split drums” shows kick / snare / hats (and toms / cymbals with the DrumSep model) as their own rows.',
   bass: 'The complete bassline — sub and its upper harmonics. The part to replicate with an 808 or sub synth.',
   midbass: 'Low-mid content of the other instruments (~80–320 Hz): reese layers, low plucks, warm synth bodies.',
-  pads: 'Sustained harmonic content above ~320 Hz: pads, strings, held chords.',
-  melody: 'The remaining harmonic content: leads, arps, plucks, keys.',
-  vocals: 'Voice, from the AI vocals stem.',
+  pad: 'Long, sustained notes and texture above ~320 Hz: pads, strings, held chords.',
+  chords: 'Short or rhythmic chord hits above ~320 Hz: stabs, plucked or strummed chords. Approximate (found by counting notes sounding at once).',
+  melody: 'The remaining single-line harmonic content: leads, arps, plucks.',
+  guitar: 'Guitar, from the AI 6-stem model (only shown when the track has one).',
+  piano: 'Piano / keys, from the AI 6-stem model (only shown when the track has one).',
+  vocals: 'Voice, from the AI vocals stem. “Split vocals” makes Lead and Backing rows.',
   sfx: 'Percussive / noisy leftovers: risers, impacts, FX. Notes here are approximate.',
 };
 
@@ -699,7 +702,7 @@ function renderChords() {
   });
   strip.append(h('div', { class: 'region' }), h('div', { class: 'playhead' }));
   const a = $('chordMidi');
-  if (ch.midi) { a.hidden = false; a.href = `/api/jobs/${S.jobId}/midi/chords.mid`; }
+  if (ch.midi) { a.hidden = false; a.href = `/api/jobs/${S.jobId}/midi/chord_progression.mid`; }
   $('chordNote').textContent = 'Blocks follow the detected beat grid; bar numbers on top.';
   reveal('tileChord');
   updateRegions(); updateChordLive(pos());
@@ -752,9 +755,10 @@ function dragHandle(url, fname, tip) {
 }
 function renderStems(info) {
   const box = $('stems'); box.textContent = '';
-  info.stems.forEach((st) => {
-    const ui = S.ui[st.id] = { mute: false, solo: false, vol: 1, mode: 'pc', piano: null, events: [], lastLive: '', peaks: st.peaks, stemId: st.id, seg: null };
-    const row = h('div', { class: 'stem panel' + (st.empty ? ' empty thin' : ''), 'data-stem': st.id, style: '--c:var(--stem-' + st.id + ')' });
+  const shown = info.stems.filter((st) => !st.empty), hidden = info.stems.filter((st) => st.empty);
+  shown.forEach((st) => {
+    const ui = S.ui[st.id] = { mute: false, solo: false, vol: 1, mode: 'pc', piano: null, events: [], lastLive: '', peaks: st.peaks, stemId: st.id, seg: null, kids: null, split: false };
+    const row = h('div', { class: 'stem panel', 'data-stem': st.id, style: '--c:var(--stem-' + st.id + ')' });
     const canvas = h('canvas');
     const playhead = h('div', { class: 'playhead' });
     const region = h('div', { class: 'region' });
@@ -762,9 +766,7 @@ function renderStems(info) {
     bindTimeline(wave);
     ui.canvas = canvas;
 
-    const muteB = h('button', { class: 'btn sm mute', text: 'M', title: 'Mute', 'aria-label': 'Mute ' + st.label, onclick: (e) => { ui.mute = !ui.mute; muteB.classList.toggle('on', ui.mute); leaveOriginal(); applyGains(); if (e.detail > 0) e.currentTarget.blur(); } });
-    const soloB = h('button', { class: 'btn sm solo', text: 'S', title: 'Solo: hear only this track. Click another S to switch; Ctrl+click (Cmd+click on Mac) adds tracks to the solo.', 'aria-label': 'Solo ' + st.label, onclick: (e) => { toggleSolo(st.id, e.ctrlKey || e.metaKey); if (e.detail > 0) e.currentTarget.blur(); } });
-    const vol = h('input', { type: 'range', min: 0, max: 1.5, step: 0.01, value: 1, title: 'Volume', 'aria-label': st.label + ' volume', oninput: (e) => { ui.vol = +e.target.value; applyGains(); } });
+    const { muteB, soloB, vol } = muteSoloVol(st, ui);
     const dl = h('a', { class: 'btn sm', href: `/api/jobs/${S.jobId}/stems/${st.id}.wav`, download: '', text: 'WAV', title: 'Download this stem as 24-bit WAV' });
     const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
     const fname = dragName(st.index, st.label, trackName);
@@ -775,14 +777,12 @@ function renderStems(info) {
     const lvl = clamp((st.rms_db + 60) / 60, 0, 1);
     const name = h('div', { class: 'stem-name', 'data-tip': STEM_HELP[st.id] || '' },
       h('span', { class: 'dot' }), h('span', { class: 'nm', text: st.index + '. ' + st.label }),
-      st.empty ? h('span', { class: 'tagempty', text: 'Empty in this track', title: 'Level ' + st.rms_db + ' dBFS, ' + Math.round((st.mix_share || 0) * 1000) / 10 + '% of the mix energy: no notes or MIDI are made for it and it is left out of exports by default.' }) : null,
       st.sub_heavy ? h('span', { class: 'tagsub', text: 'Sub-heavy · use headphones or enable Sub monitor', title: 'Over 80% of this stem is below 120 Hz — laptop speakers can barely reproduce it.' }) : null);
     const level = h('div', { class: 'level num', 'data-tip': 'Average level of this stem (RMS, dBFS). Closer to 0 = louder.' },
       h('div', { class: 'level-bar' }, h('i', { style: `width:${Math.round(lvl * 100)}%` })), h('span', { text: st.rms_db + ' dBFS' }));
 
     ui.summary = h('div', { class: 'summary' });
-    if (st.empty) ui.summary.hidden = true;
-    else if (st.id === 'drums') ui.summary.append(h('span', { class: 'sub', text: 'Unpitched · analyzing hits…' }));
+    if (st.id === 'drums') ui.summary.append(h('span', { class: 'sub', text: 'Unpitched · analyzing hits…' }));
     else ui.summary.append(h('span', { class: 'sk-chip' }), h('span', { class: 'sk-chip' }), h('span', { class: 'sk-chip' }));
     ui.body = h('div', { class: 'notes-body' });
     const notesAcc = makeAcc(ui.body);
@@ -791,56 +791,120 @@ function renderStems(info) {
     ctrls.append(notesBtn);
 
     row.append(h('div', { class: 'stem-head' }, name, level, h('span', { class: 'spacer' }), ctrls), wave, ui.summary, notesAcc);
-    if (st.id === 'drums') {
-      const subs = renderSubRows(info.sub_stems || []);
-      const partsAcc = makeAcc(subs);
-      ctrls.append(accButton('Parts', partsAcc));
-      ctrls.lastChild.title = 'Kick / snare / hats (and toms / cymbals with the DrumSep model) as separate downloads';
-      row.append(partsAcc);
-    }
+    if (st.id === 'drums' || st.id === 'vocals') addSplitControls(st, ui, row, ctrls);
     box.append(row);
   });
+  const nb = $('notInTrack');
+  nb.textContent = hidden.length ? 'Not in this track: ' + hidden.map((x) => x.label).join(', ') : '';
+  nb.title = hidden.map((x) => `${x.label}: ${x.rms_db} dBFS, ${Math.round((x.mix_share || 0) * 1000) / 10}% of the mix energy`).join(' · ');
+  nb.hidden = !hidden.length;
   requestAnimationFrame(drawAllWaves);
 }
 
-/* drum-part previews share ONE audio element owned by the transport: Play, Stop, Space and starting another preview all stop it */
-const PV = { audio: null, id: null, btns: {} };
-function stopPreview() {
-  if (PV.audio && !PV.audio.paused) PV.audio.pause();
-  PV.id = null;
-  Object.values(PV.btns).forEach((b) => { b.textContent = '▶'; });
+function muteSoloVol(st, ui) {
+  const muteB = h('button', { class: 'btn sm mute', text: 'M', title: 'Mute', 'aria-label': 'Mute ' + st.label, onclick: (e) => { ui.mute = !ui.mute; muteB.classList.toggle('on', ui.mute); leaveOriginal(); applyGains(); if (e.detail > 0) e.currentTarget.blur(); } });
+  const soloB = h('button', { class: 'btn sm solo', text: 'S', title: 'Solo: hear only this track. Click another S to switch; Ctrl+click (Cmd+click on Mac) adds tracks to the solo.', 'aria-label': 'Solo ' + st.label, onclick: (e) => { toggleSolo(st.id, e.ctrlKey || e.metaKey); if (e.detail > 0) e.currentTarget.blur(); } });
+  const vol = h('input', { type: 'range', min: 0, max: 1.5, step: 0.01, value: 1, title: 'Volume', 'aria-label': st.label + ' volume', oninput: (e) => { ui.vol = +e.target.value; applyGains(); } });
+  return { muteB, soloB, vol };
 }
-function togglePreview(sb) {
-  if (!PV.audio) {
-    PV.audio = new Audio(); PV.audio.preload = 'none';
-    PV.audio.addEventListener('ended', stopPreview);
-  }
-  if (PV.id === sb.id && !PV.audio.paused) { stopPreview(); return; }
-  stopPreview();
-  if (S.playing) { S.offset = pos(); S.playing = false; stopSources(); setPlayLabel(false); }
-  PV.id = sb.id; PV.audio.src = `/api/jobs/${S.jobId}/stems/${sb.id}.wav`;
-  PV.audio.play().catch(() => stopPreview());
-  if (PV.btns[sb.id]) PV.btns[sb.id].textContent = '❚❚';
-}
-function renderSubRows(subs) {
-  const wrap = h('div', { class: 'subrows' });
-  PV.btns = {};
-  subs.forEach((sb) => {
-    const canvas = h('canvas');
-    const play = h('button', { class: 'btn sm icon', text: '▶', title: 'Preview this part on its own', 'aria-label': 'Preview ' + sb.label, onclick: () => togglePreview(sb) });
-    PV.btns[sb.id] = play;
-    S.ui['sub_' + sb.id] = { canvas, peaks: sb.peaks || null, stemId: 'drums', sub: true, id: sb.id, noZoom: true };
-    wrap.append(h('div', { class: 'subrow' },
-      h('div', { class: 'sub-name' }, sb.label, h('small', { class: 'num', text: sb.rms_db + ' dBFS' })),
-      h('div', { class: 'wave small' }, canvas), play,
-      dragHandle(`/api/jobs/${S.jobId}/stems/${sb.id}.wav`, dragName(1, 'Drums ' + sb.label, ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track'), 'Drag this part out as a WAV file'),
-      h('a', { class: 'btn sm', href: `/api/jobs/${S.jobId}/stems/${sb.id}.wav`, download: '', text: 'WAV' })));
+
+/* Nested parts: drums -> kick / snare / ... (made during separation), vocals -> lead / backing (made on demand).
+   Each part is a full row (M / S / volume / WAV / drag). While the parts are shown they REPLACE the parent in playback
+   (parent + parts would double); the parent's M / S / volume still act on all of its parts. */
+function addSplitControls(st, ui, row, ctrls) {
+  const isDrums = st.id === 'drums';
+  const kidsOf = () => (S.info.sub_stems || []).filter((x) => x.parent === st.id);
+  let kidsBox = null, note = null, prog = null;
+  const btn = h('button', { class: 'btn sm split-btn', type: 'button', text: isDrums ? 'Split drums' : 'Split vocals', 'aria-expanded': 'false',
+    title: isDrums ? 'Show kick / snare / hats (and toms / cymbals with the DrumSep model) as separate rows' : 'Split into Lead and Backing vocals. Uses the karaoke AI model when available (first use downloads ~913 MB from GitHub), otherwise an approximate centre / sides split.' });
+  ctrls.append(btn);
+  ui.splitBtn = btn;
+  const cancelB = h('button', { class: 'btn sm', type: 'button', text: 'Cancel', hidden: '', onclick: async () => { cancelB.disabled = true; try { await fetch(`/api/jobs/${S.jobId}/split/vocals/cancel`, { method: 'POST' }); } catch (e) { /* ignore */ } } });
+  ctrls.append(cancelB);
+  const setLabel = () => { btn.textContent = ui.split ? 'Hide parts' : btn.dataset.base; btn.setAttribute('aria-expanded', String(ui.split)); };
+  btn.dataset.base = btn.textContent;
+  const render = async () => {
+    const kids = kidsOf();
+    if (!kidsBox) { kidsBox = h('div', { class: 'kids' }); row.append(kidsBox); }
+    kidsBox.textContent = '';
+    note = h('div', { class: 'sub note-small kids-note' });
+    const method = isDrums ? S.info.sub_method : S.info.vocal_split_method;
+    note.textContent = isDrums
+      ? (method === 'model' ? 'Separated from the drums stem by the DrumSep AI model (kick, snare, toms, hats, ride + crash as cymbals). While these rows are shown they play instead of the Drums row above.'
+        : 'Split from the drums stem by frequency band + transient masks (kick < 150 Hz, snare 150 Hz–6.5 kHz, hats/perc above). While these rows are shown they play instead of the Drums row above.')
+      : (method === 'model' ? 'Lead / backing from the karaoke AI model (Mel-Band RoFormer). Lead + Backing = Vocals. While these rows are shown they play instead of the Vocals row above.'
+        : 'APPROXIMATE split: lead = what is centred in the stereo image, backing = what is wide (the AI karaoke model could not be loaded). Lead + Backing = Vocals. Sources panned centre will blur together.');
+    kidsBox.append(note);
+    ui.kids = kids.map((k) => k.id);
+    kids.forEach((sb) => kidsBox.append(buildKidRow(sb, st)));
+    requestAnimationFrame(drawAllWaves);
+    await loadKids(kids);
+  };
+  const show = async () => { ui.split = true; setLabel(); await render(); applyGains(); if (S.playing) restartAt(pos()); };
+  const hide = () => {
+    ui.split = false; setLabel();
+    (ui.kids || []).forEach((id) => { if (S.ui[id]) { S.ui[id].solo = false; S.ui[id].mute = false; } });
+    if (kidsBox) { kidsBox.remove(); kidsBox = null; }
+    (ui.kids || []).forEach((id) => { delete S.ui[id]; delete S.gains[id]; delete S.buffers[id]; });
+    ui.kids = null; applyGains(); if (S.playing) restartAt(pos());
+  };
+  const startVocalSplit = async () => {
+    btn.disabled = true; cancelB.hidden = false; cancelB.disabled = false;
+    prog = h('div', { class: 'sub note-small kids-note', text: 'Starting the split…' }); row.append(prog);
+    try {
+      let r = await (await fetch(`/api/jobs/${S.jobId}/split/vocals`, { method: 'POST' })).json();
+      while (r.status === 'running') {
+        prog.textContent = `${r.stage || 'Splitting'} · ${Math.round((r.progress || 0) * 100)}%`;
+        await new Promise((res) => setTimeout(res, 900));
+        r = await (await fetch(`/api/jobs/${S.jobId}/split/vocals`)).json();
+      }
+      if (r.status === 'done') {
+        const j = await (await fetch(`/api/jobs/${S.jobId}`)).json();
+        S.info.sub_stems = (j.stems_info && j.stems_info.sub_stems) || r.parts || [];
+        S.info.vocal_split_method = r.method;
+        (r.warnings || []).forEach((w) => toast(w, 'warn'));
+        await show();
+      } else if (r.status === 'cancelled') toast('Vocal split cancelled', 'info');
+      else toast('Vocal split failed: ' + (r.error || r.status), 'err');
+    } catch (e) { toast('Vocal split failed: ' + e.message, 'err'); }
+    if (prog) { prog.remove(); prog = null; }
+    cancelB.hidden = true; btn.disabled = false; setLabel();
+  };
+  btn.addEventListener('click', () => {
+    if (ui.split) hide();
+    else if (isDrums || kidsOf().length) show();
+    else startVocalSplit();
   });
-  const model = S.info && S.info.sub_method === 'model';
-  wrap.prepend(h('div', { class: 'sub note-small', text: (model
-    ? 'Separated from the drums stem by the DrumSep AI model (kick, snare, toms, hats, ride + crash as cymbals). Optional downloads — not part of the mix above.'
-    : 'Split from the drums stem by frequency band + transient masks (kick < 150 Hz, snare 150 Hz–6.5 kHz, hats/perc above). Optional downloads — not part of the mix above.') }));
-  return wrap;
+  if (isDrums && !kidsOf().length) btn.hidden = true;
+  setLabel();
+}
+function buildKidRow(sb, parent) {
+  const pui = S.ui[parent.id];
+  const ui = S.ui[sb.id] = { mute: false, solo: false, vol: 1, events: [], peaks: sb.peaks || null, stemId: sb.id, colorId: parent.id, parent: parent.id, sub: true };
+  const canvas = h('canvas'), playhead = h('div', { class: 'playhead' }), region = h('div', { class: 'region' });
+  const wave = h('div', { class: 'wave tl small', title: 'Click = seek · drag = set loop region' }, canvas, region, playhead);
+  bindTimeline(wave);
+  ui.canvas = canvas;
+  const { muteB, soloB, vol } = muteSoloVol(sb, ui);
+  const url = `/api/jobs/${S.jobId}/stems/${sb.id}.wav`;
+  const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
+  const ctrls = h('div', { class: 'ctrls' }, dragHandle(url, dragName(parent.index, parent.label + ' ' + sb.label, trackName), 'Drag this part out as a WAV file'), muteB, soloB, vol,
+    h('a', { class: 'btn sm', href: url, download: '', text: 'WAV', title: 'Download this part as 24-bit WAV' }));
+  const name = h('div', { class: 'stem-name' }, h('span', { class: 'dot' }), h('span', { class: 'nm', text: sb.label }));
+  const level = h('div', { class: 'level num' }, h('div', { class: 'level-bar' }, h('i', { style: `width:${Math.round(clamp((sb.rms_db + 60) / 60, 0, 1) * 100)}%` })), h('span', { text: sb.rms_db + ' dBFS' }));
+  return h('div', { class: 'stem kid', 'data-stem': sb.id, style: '--c:var(--stem-' + parent.id + ')' }, h('div', { class: 'stem-head' }, name, level, h('span', { class: 'spacer' }), ctrls), wave);
+}
+async function loadKids(kids) {
+  const jobId = S.jobId;
+  await Promise.all(kids.map(async (sb) => {
+    try {
+      const buf = await decodeStem(jobId, sb, S.info.duration);
+      if (jobId !== S.jobId || !S.ui[sb.id]) return;
+      S.buffers[sb.id] = buf;
+      const g = S.ctx.createGain(); g.connect(S.ctx.destination); S.gains[sb.id] = g;
+    } catch (e) { toast('Could not decode ' + sb.label + ': ' + e.message, 'err'); }
+  }));
+  drawAllWaves();
 }
 
 function fillStem(st, force) {
@@ -997,7 +1061,7 @@ function drawWave(ui) {
   c.width = w; c.height = hgt;
   const g = c.getContext('2d'); g.clearRect(0, 0, w, hgt);
   const dur = S.duration || 1, t0 = ui.noZoom ? 0 : S.view.start, span = ui.noZoom ? dur : viewSpan();
-  g.fillStyle = stemColor(ui.isOrig ? 'original' : ui.stemId);
+  g.fillStyle = stemColor(ui.isOrig ? 'original' : (ui.colorId || ui.stemId));
   const mid = hgt / 2, amp = mid - 2, buf = ui.noZoom ? null : waveBuffer(ui);
   if (buf) {
     const P = pyramid(buf), sr = buf.sampleRate, spp = (span * sr) / w, norm = 1 / P.glob;
@@ -1226,7 +1290,7 @@ async function loadAudio(info) {
   const jobId = S.jobId;
   let n = 0;
   $('playBtn').disabled = true;
-  const todo = info.stems.filter((st) => !st.empty), late = info.stems.filter((st) => st.empty);
+  const todo = info.stems.filter((st) => !st.empty), late = [];       // stems that are not in this track are not even loaded
   const t0 = performance.now();
   const one = async (st) => {
     try {
@@ -1308,17 +1372,27 @@ function toggleSolo(id, additive) {
   const was = u.solo;
   if (!additive) for (const k in S.ui) if (k !== 'original' && S.ui[k].solo) S.ui[k].solo = false;
   u.solo = !was;
+  if (u.kids && u.solo) u.kids.forEach((k) => { if (S.ui[k]) S.ui[k].solo = false; });     // a parent solo already covers its parts
   for (const k in S.ui) { const row = document.querySelector(`#stems .stem[data-stem="${k}"] .btn.solo`); if (row) row.classList.toggle('on', !!S.ui[k].solo); }
   leaveOriginal(); applyGains();
 }
+/* Parts (kick, lead ...) replace their parent while shown; the parent's M / S / volume still act on them. */
+function partsActive(u) { return !!(u && u.kids && u.split && u.kids.length && u.kids.every((k) => S.buffers[k])); }
+function playsAsPart(u) { return !!(u && u.parent && partsActive(S.ui[u.parent])); }
+function effSolo(u) { return !!(u.solo || (playsAsPart(u) && S.ui[u.parent].solo)); }
 function applyGains() {
-  const anySolo = Object.entries(S.ui).some(([id, u]) => id !== 'original' && u.solo);
+  const list = Object.entries(S.ui).filter(([id]) => id !== 'original');
+  const anySolo = list.some(([, u]) => (!u.parent || playsAsPart(u)) && effSolo(u));
   const hasStems = Object.keys(S.gains).some((k) => k !== 'original');
   const orig = (S.ab === 'orig' && S.hasOrig !== false) || !hasStems;
   for (const id in S.gains) {
     if (id === 'original') { S.gains[id].gain.value = orig ? 1 : 0; continue; }
     const u = S.ui[id];
-    S.gains[id].gain.value = !orig && !u.mute && (!anySolo || u.solo) ? u.vol : 0;
+    if (!u) { S.gains[id].gain.value = 0; continue; }
+    const part = playsAsPart(u), par = part ? S.ui[u.parent] : null;
+    const audible = (u.parent ? part : !partsActive(u));              // hidden parts and a split parent are silent (their parts carry the sound)
+    const on = !orig && audible && !u.mute && !(par && par.mute) && (!anySolo || effSolo(u));
+    S.gains[id].gain.value = on ? u.vol * (par ? par.vol : 1) : 0;
   }
   syncAB();
 }
@@ -1334,6 +1408,8 @@ function startAt(off) {
   if (!ids.length) return;
   const when = S.ctx.currentTime + 0.05, L = S.loop;
   ids.forEach((id) => {
+    const u = S.ui[id];
+    if (u && (u.parent ? !playsAsPart(u) : partsActive(u))) return;       // only what is audible is scheduled
     const src = S.ctx.createBufferSource();
     src.buffer = S.buffers[id]; src.playbackRate.value = S.rate;
     if (L.on && L.a != null) { src.loop = true; src.loopStart = L.a; src.loopEnd = L.b; }
@@ -1355,7 +1431,6 @@ async function togglePlay() {
   await S.ctx.resume();
   if (S.playing) { S.offset = pos(); S.playing = false; stopSources(); setPlayLabel(false); }
   else {
-    stopPreview();
     let off = S.offset >= S.duration - 0.05 ? 0 : S.offset;
     const L = S.loop;
     if (L.on && L.a != null && (off < L.a || off >= L.b)) off = L.a;     // a loop is active and the playhead is outside it
@@ -1363,7 +1438,6 @@ async function togglePlay() {
   }
 }
 function stopPlayback() {
-  stopPreview();
   S.playing = false; stopSources(); S.offset = S.loop.on && S.loop.a != null ? S.loop.a : 0; setPlayLabel(false);
   updatePlayheads(S.offset);
 }
@@ -1389,7 +1463,6 @@ function spaceIsMine(el) {
   return true;
 }
 function spaceToggle() {
-  if (PV.audio && !PV.audio.paused) { stopPreview(); return; }
   togglePlay();
 }
 document.addEventListener('keydown', (e) => {
@@ -1500,9 +1573,9 @@ requestAnimationFrame(frame);
 /* ---------------------------------------------------------------- export dialog */
 function buildExportList() {
   const box = $('exStems'); box.textContent = '';
-  S.info.stems.forEach((st) => {
-    box.append(h('label', { class: 'chk' }, h('input', Object.assign({ type: 'checkbox', 'data-stem': st.id }, st.empty ? {} : { checked: '' })), ' ' + st.index + '. ' + st.label + (st.empty ? ' (empty in this track)' : '')));
-    if (st.id === 'drums') (S.info.sub_stems || []).forEach((sb) =>
+  S.info.stems.filter((st) => !st.empty).forEach((st) => {
+    box.append(h('label', { class: 'chk' }, h('input', { type: 'checkbox', 'data-stem': st.id, checked: '' }), ' ' + st.index + '. ' + st.label));
+    (S.info.sub_stems || []).filter((sb) => sb.parent === st.id).forEach((sb) =>
       box.append(h('label', { class: 'chk sub-chk' }, h('input', { type: 'checkbox', 'data-stem': sb.id }), ' ↳ ' + sb.label)));
   });
 }

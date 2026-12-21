@@ -29,6 +29,8 @@ def check(cond, msg):
 
 def verify_report(rep, stem_dir, midi_dir, n_samples):
     for sid, _ in separation.STEMS:
+        if sid in separation.OPTIONAL_STEMS:
+            continue                                  # guitar / piano exist only with the Demucs engine
         p = stem_dir / separation.STEM_FILES[sid]
         check(p.exists(), f"stem file {p.name} exists")
         if p.exists():
@@ -67,9 +69,9 @@ def verify_report(rep, stem_dir, midi_dir, n_samples):
     seq = [s_["chord"] for s_ in segs]
     check(seq[:8] == EXPECTED_CHORDS * 2, f"first 8 chord segments follow Am F C G x2: {seq[:8]}")
     check(all(abs(s_["start"] - 2.0 * i) < 0.15 for i, s_ in enumerate(segs[:9])), "chord segment starts within 0.15 s of the 2 s bars")
-    check(ch["midi"] == "chords.mid" and (midi_dir / "chords.mid").exists(), "chords.mid written")
-    cm = mido.MidiFile(str(midi_dir / "chords.mid"))
-    check(sum(1 for tr in cm.tracks for m_ in tr if m_.type == "note_on") >= 8 * 3, "chords.mid has chord notes")
+    check(ch["midi"] == "chord_progression.mid" and (midi_dir / "chord_progression.mid").exists(), "chord_progression.mid written")
+    cm = mido.MidiFile(str(midi_dir / "chord_progression.mid"))
+    check(sum(1 for tr in cm.tracks for m_ in tr if m_.type == "note_on") >= 8 * 3, "chord_progression.mid has chord notes")
     check(1 <= rep["energy"]["level"] <= 10, f"energy level {rep['energy']}")
     comp = {c["camelot"] for c in rep["key"]["compatible"]}
     check(len(comp) == 3 and rep["key"]["camelot"] not in comp, f"compatible keys {sorted(comp)} for {rep['key']['camelot']}")
@@ -181,7 +183,7 @@ def test_server(tmp):
         check(saw_progressive, "stems_ready observed before the job was done (progressive results)")
         check(j["status"] == "done", f"job finished: {j['status']} {j.get('error')}")
         rep = j["report"]
-        check(len(rep["stems"]) == 7 and rep["complete"], "report has 7 stems and is complete")
+        check(len(rep["stems"]) == 8 and rep["complete"], "report has 8 stems (no guitar / piano with Quick) and is complete")
         check(len(j["stems_info"]["stems"][0]["peaks"]) == 1000 and len(j["stems_info"]["sub_stems"]) == 3, "stems_info has peaks + 3 sub-stems")
         lst = json.loads(get("/api/jobs"))
         row = next(x for x in lst if x["id"] == jid)
@@ -197,11 +199,11 @@ def test_server(tmp):
         check(wav[:4] == b"RIFF", f"stem download ok ({len(wav)} bytes)")
         check(get(f"/api/jobs/{jid}/stems/kick.wav")[:4] == b"RIFF", "drum sub-stem kick.wav downloadable")
         check(get(f"/api/jobs/{jid}/stems/melody.mp3")[:3] in (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"), "on-demand mp3 stem")
-        check(get(f"/api/jobs/{jid}/midi/bass.mid")[:4] == b"MThd" and get(f"/api/jobs/{jid}/midi/chords.mid")[:4] == b"MThd", "midi + chords midi download ok")
+        check(get(f"/api/jobs/{jid}/midi/bass.mid")[:4] == b"MThd" and get(f"/api/jobs/{jid}/midi/chord_progression.mid")[:4] == b"MThd", "midi + chords midi download ok")
         z = tmp / "all.zip"
         z.write_bytes(get(f"/api/jobs/{jid}/zip"))
         names = zipfile.ZipFile(z).namelist()
-        check(sum(n.endswith(".wav") for n in names) == 7 and "report.json" in names, f"zip contains 7 wavs + report: {len(names)} files")
+        check(sum(n.endswith(".wav") and n.count("/") == 1 for n in names) == 8 and sum(n.startswith("stems/drums/") for n in names) == 3 and "report.json" in names, f"zip contains 8 stem wavs + 3 drum parts + report: {len(names)} files")
         # export: mp3 + transpose +3, bass+melody+kick+drums
         ez = tmp / "exp.zip"
         ez.write_bytes(get(f"/api/jobs/{jid}/export?stems=bass,melody,drums,kick&fmt=mp3&midi=1&transpose=3"))
@@ -209,7 +211,7 @@ def test_server(tmp):
         en = zf.namelist()
         print("     export zip:", en)
         check(sum(n.endswith(".mp3") for n in en) == 4 and not any(n.endswith(".wav") for n in en), "export has 4 mp3 stems, no wav")
-        check(any(n.startswith("midi/chords") for n in en) and any(n.startswith("midi/melody") for n in en) and "report.json" in en, "export has midi + chords midi + report")
+        check(any(n.startswith("midi/chord_progression") for n in en) and any(n.startswith("midi/melody") for n in en) and "report.json" in en, "export has midi + chords midi + report")
         mel_mid = next(n for n in en if n.startswith("midi/melody"))
         import io
         tm = mido.MidiFile(file=io.BytesIO(zf.read(mel_mid)))

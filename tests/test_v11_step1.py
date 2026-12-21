@@ -384,25 +384,19 @@ def test_ui(server, jid, tmp):
         pg.click("#stopBtn")
         check(abs(pg.evaluate("S.offset") - loop["a"]) < 0.01 and not pg.evaluate("S.playing"), "Stop returns to loop A")
         pg.click("#loopClear")
-        # --- Stop stops drum-part previews
-        pg.locator("#stems .stem").first.locator("button:has-text('Parts')").click()
-        pg.wait_for_timeout(400)
-        # the kick/snare/hats files exist only for real separations: provide them for the preview test
+        # --- drum parts are real rows now (v1.2): split, play, stop, hide
         sub = server.WORKSPACE / jid / "stems" / "drums"
         sub.mkdir(exist_ok=True)
-        for nme in ("kick", "snare", "hats"):
+        for nme in ("kick", "snare", "hats"):                # the part files exist only for real separations: provide them
             sf.write(str(sub / f"{nme}.wav"), np.sin(2 * np.pi * 80 * np.arange(SR * 6) / SR).astype(np.float32)[:, None].repeat(2, 1) * 0.3, SR)
-        pg.evaluate("renderSubRows(S.info.sub_stems || [{id:'kick',label:'Kick',peaks:[]},{id:'snare',label:'Snare',peaks:[]},{id:'hats',label:'Hats',peaks:[]}]); void 0")
-        prev = pg.locator(".subrow button[aria-label^='Preview']").first
-        prev.click(); pg.wait_for_timeout(500)
-        playing = pg.evaluate("!!(PV.audio && !PV.audio.paused)")
-        check(playing, "drum-part preview plays")
-        pg.click("#stopBtn"); pg.wait_for_timeout(200)
-        check(not pg.evaluate("!!(PV.audio && !PV.audio.paused)"), "Stop also stops the drum-part preview")
-        prev.click(); pg.wait_for_timeout(300)
+        pg.evaluate("S.info.sub_stems = ['kick','snare','hats'].map(k => ({id:k,label:k,parent:'drums',peaks:[],rms_db:-20})); void 0")
+        pg.locator("#stems .stem").first.locator("button.split-btn").click()
+        pg.wait_for_function("['kick','snare','hats'].every(k => S.buffers[k])", timeout=20000)
         pg.click("#playBtn"); pg.wait_for_timeout(300)
-        check(not pg.evaluate("!!(PV.audio && !PV.audio.paused)") and pg.evaluate("S.playing"), "Play stops a running preview (one transport)")
-        pg.click("#stopBtn")
+        check(pg.evaluate("S.playing"), "playing with the drum parts open")
+        pg.click("#stopBtn"); pg.wait_for_timeout(200)
+        check(not pg.evaluate("S.playing"), "Stop stops playback with the drum parts open")
+        pg.locator("#stems .stem").first.locator("button.split-btn").click()
         # --- Space after Solo
         solo = pg.locator("#stems .stem").nth(1).locator("button.solo")
         solo.click()

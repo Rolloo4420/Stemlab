@@ -420,7 +420,7 @@ def test_api_and_ui(server, tmp):
     rep = j["report"]
     tr = {s["id"]: s.get("transcriber") for s in rep["stems"] if s.get("kind") == "pitched" and not s.get("empty")}
     fb = [k for k, v in tr.items() if v == "cqt"]
-    check(tr and all(v in ("basic-pitch", "cqt") for v in tr.values()) and tr.get("melody") == "basic-pitch" and tr.get("pads") == "basic-pitch", f"pitched stems: {tr}")
+    check(tr and all(v in ("basic-pitch", "cqt") for v in tr.values()) and tr.get("melody") == "basic-pitch" and tr.get("pad") == "basic-pitch", f"pitched stems: {tr}")
     check(all(any("Basic Pitch found far fewer notes" in w and k.capitalize() in w.replace("Mid bass", "Midbass") or "Basic Pitch found far fewer notes" in w and dict(separation_labels)[k] in w for w in j["warnings"]) for k in fb),
           f"every stem that fell back to CQT (pure synthetic sub-bass: {fb}) is named in a warning: {[w[:90] for w in j['warnings']]}")
     check([s["id"] for s in j["stems_info"]["sub_stems"]] == ["kick", "snare", "hats"] and j["stems_info"]["sub_method"] == "band", "stems_info: 3 band parts, method 'band'")
@@ -441,7 +441,8 @@ def test_api_and_ui(server, tmp):
             pg.goto(base + "/?job=" + jid)
             pg.wait_for_function("S.report && S.report.complete", timeout=60000)
             pg.wait_for_timeout(500)
-            check("frequency band" in pg.inner_text(".subrows"), "UI: band-split note shown for a band-split job")
+            pg.locator("#stems .stem").first.locator("button.split-btn").click()
+            check("frequency band" in pg.inner_text(".kids-note"), "UI: band-split note shown for a band-split job")
             check(not errors, f"no page errors: {errors[:2]}")
             b.close()
     else:

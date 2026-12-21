@@ -452,3 +452,13 @@ input[type=number]{appearance:textfield;-moz-appearance:textfield}
 .scalemenu .sm-scales button{text-align:left}
 .scalemenu .km-grid{margin-bottom:var(--sp-1)}
 @media (max-width:1100px){.scale-id .big{font-size:var(--fs-hero)}}
+
+/* v1.2: nested parts (drum parts, lead / backing) are full rows under their parent; "not in this track" line */
+.kids{display:grid;gap:var(--sp-2);margin-top:var(--sp-3);padding-left:var(--sp-4);border-left:2px solid var(--line)}
+.stem.kid{background:var(--surface-2);border-radius:var(--r-panel);padding:var(--sp-2) var(--sp-3);margin:0}
+.stem.kid .stem-head{margin-bottom:var(--sp-2)}
+.stem.kid .stem-name{min-width:120px;font-size:var(--fs-sm,14px)}
+.stem.kid .wave{height:44px}
+.kids-note{margin:0}
+.not-in-track{margin:var(--sp-2) var(--sp-2) var(--sp-4);color:var(--text-2)}
+.split-btn[aria-expanded="true"]{background:var(--accent-soft)}

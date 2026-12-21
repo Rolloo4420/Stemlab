@@ -28,8 +28,8 @@ SCALES: Dict[str, dict] = {
 ALIASES = {"ionian": "major", "aeolian": "minor", "natural minor": "minor", "harmonic minor": "harmonic",
            "melodic minor": "melodic", "major pentatonic": "majpent", "minor pentatonic": "minpent",
            "minor blues": "blues", "blues minor": "blues", "min": "minor", "maj": "major"}
-PITCHED_STEMS = ("bass", "midbass", "pads", "melody", "vocals")
-STEM_WEIGHT = {"bass": 1.2, "midbass": 1.0, "pads": 1.0, "melody": 0.9, "vocals": 0.7}
+PITCHED_STEMS = ("bass", "midbass", "pad", "chords", "melody", "guitar", "piano", "vocals")
+STEM_WEIGHT = {"bass": 1.2, "midbass": 1.0, "pad": 0.6, "chords": 0.6, "melody": 0.9, "guitar": 0.9, "piano": 0.9, "vocals": 0.7}
 
 MIN_NOTE_S = 0.06
 PRESENT = 0.03              # a note counts as "clearly played" at this share of the whole profile

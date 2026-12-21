@@ -131,7 +131,7 @@ def test_server_features(tmp):
     check(f"01 Drums - My_ Track - {bpm}bpm - {key}.wav" in names, f"drums named '01 Drums - <track> - {bpm}bpm - {key}.wav'")
     check(f"02 Bass - My_ Track - {bpm}bpm - {key}.wav" in names, "bass named with index 02")
     check(any(n.startswith("01 Drums Kick - ") for n in names), "drum part named '01 Drums Kick - ...'")
-    check(any(n.startswith("02 Bass MIDI - ") and n.endswith(".mid") for n in names) and any(n.startswith("08 Chords - ") for n in names), "MIDI + chords MIDI exported")
+    check(any(n.startswith("02 Bass MIDI - ") and n.endswith(".mid") for n in names) and any(" Chord progression - " in n and n.endswith(".mid") for n in names), "MIDI + chords MIDI exported")
     check("report.json" in names and not any(n.startswith("03 ") for n in names), "report.json written, unselected stems skipped")
     check(opened == [folder] and out["revealed"], "export-to-folder reveals the folder")
     import soundfile as sf
@@ -170,7 +170,7 @@ def test_bass_and_sub_heavy():
     check(band(out["bass"], 200, 400) > 0.05, f"Bass keeps the bass instrument's harmonics above 140 Hz ({band(out['bass'], 200, 400):.2f})")
     check(band(out["midbass"], 130, 170) > 0.8 and band(out["midbass"], 200, 400) < 0.05,
           "Mid bass holds only the other instruments' 80-320 Hz content, not the bass harmonics")
-    check(band(out["pads"], 0, 140) < 0.1 and band(out["melody"], 0, 140) < 0.1, "bass range stays out of pads/melody")
+    check(band(out["pad"], 0, 140) < 0.1 and band(out["melody"], 0, 140) < 0.1, "bass range stays out of pads/melody")
     out_q = separation.derive_stems(zero, None, st(bass + music), zero, lambda p, s: None)
     check(band(out_q["bass"], 40, 70) > 0.3 and band(out_q["midbass"], 40, 70) < 0.05, "quick engine: low content goes to Bass")
     stems = {sid: zero for sid, _ in separation.STEMS}

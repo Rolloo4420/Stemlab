@@ -17,7 +17,7 @@ def make_events(tonic, sid, bars=16, overtones=False, quiet=(), drop=()):
     """bass on the tonic (5th every 4th bar), pad triads, melody that walks the whole scale each bar.
     quiet: scale degrees (indices) played at ~1% volume; drop: degrees never played."""
     pcs = scales.scale_pcs(tonic, sid); n = len(pcs)
-    out = {"bass": [], "pads": [], "melody": []}
+    out = {"bass": [], "pad": [], "melody": []}
     for b in range(bars):
         t = b * 2.0
         r = pcs[0] if b % 4 != 3 else pcs[4 if n > 4 else 3]
@@ -29,7 +29,7 @@ def make_events(tonic, sid, bars=16, overtones=False, quiet=(), drop=()):
         degs = (0, 2, 4) if b % 4 != 3 else ((4, 6, 1) if n > 6 else (3, 4, 0))
         for d in degs:
             if d % n in drop: continue
-            out["pads"].append(ev(t, t + 2, 60 + pcs[d % n], 0.5))
+            out["pad"].append(ev(t, t + 2, 60 + pcs[d % n], 0.5))
         for k, d in enumerate(list(range(n)) + [0] * (8 - n if n < 8 else 0)):
             if d in drop: continue
             w = 0.01 if d in quiet else 0.6
@@ -99,7 +99,7 @@ def main():
     ev3 = make_events(0, "major"); ev3["sfx"] = [ev(0, 30, 61, 1.0)]; ev3["drums"] = [ev(0, 30, 66, 1.0)]
     check(scales.detect_scale(ev3)["name"] == "C major", "sfx / drums events ignored")
     ev4 = make_events(0, "major"); ev4["vocals"] = [ev(0, 30, 66, 1.0)]
-    check(scales.detect_scale(ev4, {"bass": -12, "pads": -14, "melody": -15, "vocals": -70})["name"] == "C major", "near-silent stem ignored")
+    check(scales.detect_scale(ev4, {"bass": -12, "pad": -14, "melody": -15, "vocals": -70})["name"] == "C major", "near-silent stem ignored")
     check(scales.detect_scale({}) is None and scales.detect_scale({"bass": [ev(0, 1, 40, .5)]}) is None, "nothing to go on -> None")
     # report rows [start,end,midi,vel] work too
     rows_in = {k: [[e["start"], e["end"], e["midi"], e["vel"]] for e in v] for k, v in make_events(2, "dorian").items()}

@@ -193,7 +193,7 @@ def build_job(server, jid, name, melody_db=-54.7):
     mel = sum(np.sin(2 * np.pi * midi_hz(72 + int(m)) * t) * (0.5 + 0.5 * np.sin(2 * np.pi * (0.7 + 0.3 * i) * t)) for i, m in enumerate(rng.integers(0, 12, 6)))
     mel = mel / rms(mel) * 10 ** (melody_db / 20)
     stems = {sid: np.zeros((2, n), np.float32) for sid, _ in separation.STEMS}
-    stems["drums"], stems["bass"], stems["pads"] = dr, bass, pads
+    stems["drums"], stems["bass"], stems["pad"] = dr, bass, pads
     stems["melody"] = np.stack([mel, mel]).astype(np.float32)
     levels = {sid: db(rms(stems[sid])) for sid in stems}
     for sid, _ in separation.STEMS:
@@ -217,17 +217,17 @@ def test_empty(server):
     print(f"     melody {levels['melody']:.1f} dBFS, mix share {by['melody'].get('mix_share')}; flags: " + ", ".join(f"{k}={v['empty']}" for k, v in by.items()))
     check(abs(levels["melody"] + 54.7) < 0.3, f"fixture melody stem is {levels['melody']:.1f} dBFS (real track: -54.7)")
     check(by["melody"]["empty"] and by["vocals"]["empty"] and by["sfx"]["empty"], "quiet / silent stems are flagged empty")
-    check(not by["bass"]["empty"] and not by["pads"]["empty"] and not by["drums"]["empty"], "real stems are not")
+    check(not by["bass"]["empty"] and not by["pad"]["empty"] and not by["drums"]["empty"], "real stems are not")
     check(by["melody"]["events"] == [] and by["melody"]["midi"] is None and not (d / "midi" / "melody.mid").exists(), "no notes / no melody.mid for the empty stem (was 1,091 junk notes)")
     check(not by["melody"].get("used_notes"), "no note summary for the empty stem")
     # share rule: audible but tiny vs the mix
     n = 44100 * 4
     sig = (np.sin(np.arange(n) / 20.0) * 0.5).astype(np.float32)
     stems = {sid: np.zeros((2, n), np.float32) for sid, _ in analysis.STEMS}
-    stems["bass"] = np.stack([sig, sig]); stems["pads"] = np.stack([sig * 0.05, sig * 0.05])     # -40 dBFS-ish but 0.25% of the energy
+    stems["bass"] = np.stack([sig, sig]); stems["pad"] = np.stack([sig * 0.05, sig * 0.05])     # -40 dBFS-ish but 0.25% of the energy
     lv = {k: db(rms(v)) for k, v in stems.items()}
     rows = {r["id"]: r for r in analysis.base_stem_reports(stems, lv)["stems"]}
-    check(lv["pads"] > -45 and rows["pads"]["empty"] and not rows["bass"]["empty"], f"stem under 1% of the mix energy is empty even above -45 dBFS ({lv['pads']:.1f} dBFS)")
+    check(lv["pad"] > -45 and rows["pad"]["empty"] and not rows["bass"]["empty"], f"stem under 1% of the mix energy is empty even above -45 dBFS ({lv['pad']:.1f} dBFS)")
     # export defaults
     r = server.export("aaaaaaaaaaa1")
     names = zipfile.ZipFile(r.path).namelist()
@@ -251,7 +251,7 @@ def test_settings(server, d):
     check(auto["name"] == "C minor" and auto["uncertain"], f"analysed job: C minor, not sure ({auto['name']})")
     r = server.set_settings(jid, server.JobSettings(key="D# major"))
     check(r["key"]["name"] == "D# major" and r["key"]["camelot"] == "5B" and r["key"]["user_set"], "choose D# major: key + Camelot update")
-    check(r["in_key"]["pads"].get("C") is True and r["in_key"]["pads"].get("A") is False if "A" in r["in_key"]["pads"] else True, "per-stem in/out-of-key colouring is recomputed")
+    check(r["in_key"]["pad"].get("C") is True and r["in_key"]["pad"].get("A") is False if "A" in r["in_key"]["pad"] else True, "per-stem in/out-of-key colouring is recomputed")
     pub = server._public(server._load_job(jid))
     check(pub["report"]["key"]["name"] == "D# major" and pub["key"] == "D# major" and pub["camelot"] == "5B", "job API + recent list serve the chosen key")
     check(any(c["camelot"] == "6B" or c["camelot"] == "4B" for c in pub["report"]["key"]["compatible"]), "compatible keys follow")
@@ -294,16 +294,15 @@ def test_ui(server, jid, tmp):
         pg.wait_for_timeout(800)
         check(pg.locator("#keyNotSure").count() == 1 and pg.eval_on_selector("#keyBig", "e => e.dataset.v") == "C minor", f"key tile: '{pg.eval_on_selector('#keyBig', 'e => e.dataset.v')}' + 'not sure' tag; sub: {pg.inner_text('#keySub')!r}")
         check("D#" in pg.inner_text("#keySub") or "D♯" in pg.inner_text("#keySub"), "the second reading (D# major) is shown next to it")
-        thin = pg.locator(".stem.thin")
-        check(thin.count() == 4, f"4 empty stems collapse to thin rows ({thin.count()})")
-        hs = [thin.nth(i).bounding_box()["height"] for i in range(thin.count())]
-        full = pg.locator(".stem:not(.thin)").nth(1).bounding_box()["height"]
-        check(max(hs) < 0.4 * full and "Empty in this track" in thin.first.inner_text(), f"empty rows are thin ({max(hs):.0f}px vs {full:.0f}px) and say 'Empty in this track'")
-        check(not pg.locator(".stem[data-stem=melody] canvas").is_visible(), "no waveform for an empty stem")
+        rows = pg.evaluate("[...document.querySelectorAll('#stems > .stem')].map(e => e.dataset.stem)")
+        check(rows == ["drums", "bass", "pad"], f"empty stems are hidden from the list: {rows}")
+        nit = pg.inner_text("#notInTrack")
+        check(nit.startswith("Not in this track:") and "Melody" in nit and "Piano" in nit, f"hidden stems named in one line: {nit!r}")
+        check(pg.locator(".stem[data-stem=melody]").count() == 0, "no row, waveform or audio for an empty stem")
         pg.click("#exportBtn"); pg.wait_for_timeout(300)
         boxes = pg.evaluate("[...document.querySelectorAll('#exStems input')].map(i => [i.dataset.stem, i.checked])")
         on = {k for k, v in boxes if v}
-        check(on == {"drums", "bass", "pads"}, f"export dialog pre-ticks only non-empty stems: {sorted(on)}")
+        check(on == {"drums", "bass", "pad"}, f"export dialog pre-ticks only non-empty stems: {sorted(on)}")
         pg.keyboard.press("Escape"); pg.wait_for_timeout(300)
         pg.click("#keyChange"); pg.wait_for_timeout(300)
         check(pg.locator("#keyMenu").is_visible(), "key menu opens")

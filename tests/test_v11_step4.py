@@ -87,7 +87,7 @@ def test_eta(server, separation):
     check(0 < eta.remaining(mid, dev, {}, now) < rem, "inside a stage, its own percent refines the ETA")
     check(server.eta_seconds(dict(run, status="done")) is None, "no ETA for finished jobs")
     for txt, k in [("Separating (htdemucs_6s) 40%", "demucs"), ("Separating (htdemucs_ft) 40%", "demucs_ft"), ("Vocals (RoFormer): 3%", "roformer"),
-                   ("Drum parts (DrumSep): separating", "drumsep"), ("Splitting pads / melody", "dsp"), ("Writing stems", "write"), ("Tempo", "analyze")]:
+                   ("Drum parts (DrumSep): separating", "drumsep"), ("Splitting pads / chords / melody", "dsp"), ("Writing stems", "write"), ("Tempo", "analyze")]:
         check(eta.stage_key_of(txt) == k, f"stage of '{txt}' is {k}")
     server.SPEED_FILE.unlink(missing_ok=True)
 
@@ -297,7 +297,7 @@ def test_ui(server, base, done_id, SLOW, started, a_bytes, tmp):
             check("cancelled" in pg.inner_text("#recentList").lower(), "Recent jobs lists it as cancelled")
             # ---- zoom, ruler, A/B on a finished job
             pg.goto(base + "/?job=" + done_id)
-            pg.wait_for_function("S.report && S.report.complete && S.report.chords && Object.keys(S.buffers).length >= 8", timeout=60000)
+            pg.wait_for_function("S.report && S.report.complete && S.report.chords && Object.keys(S.buffers).length >= 5", timeout=60000)
             pg.wait_for_timeout(800)
             check(pg.evaluate("Object.keys(S.buffers).includes('original')") and pg.locator("#origRow .stem").is_visible(), "finished job: Original row on top of the stems")
             top_o = pg.eval_on_selector("#origRow .stem", "e => e.getBoundingClientRect().top")

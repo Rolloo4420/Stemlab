@@ -21,7 +21,7 @@
 <header class="top glass">
   <div class="top-in">
     <div class="logo">Stem<span>Lab</span></div>
-    <div class="tag">7 stems · BPM · key · chords · notes</div>
+    <div class="tag">As many stems as your track has · BPM · key · chords · notes</div>
     <span class="spacer"></span>
     <span id="deviceChip" class="chip device" data-tip="Where the AI separation runs. Apple Silicon uses the GPU (MPS) and falls back to CPU if it fails." hidden></span>
     <div id="namingSeg" class="seg" role="tablist" aria-label="Note names" data-tip="How notes, chords and keys are named everywhere in the app"></div>
@@ -89,7 +89,7 @@
 
   <section id="emptyState" class="empty card">
     <div class="empty-title">Nothing split yet</div>
-    <div class="sub">BPM, key, chords, the 7 stems and their notes will appear here, with a piano for every stem.</div>
+    <div class="sub">BPM, key, chords, the stems your track actually has and their notes will appear here, with a piano for every stem.</div>
   </section>
 
   <section id="results" hidden>
@@ -199,6 +199,7 @@
     </div>
     <div id="origRow"></div>
     <div id="stems"></div>
+    <p id="notInTrack" class="sub note-small not-in-track" hidden></p>
   </section>
 </main>
 

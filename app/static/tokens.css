@@ -80,7 +80,7 @@
   --wave-bg: #0d1017;
   --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
   --scrim: rgba(4, 5, 9, 0.66);
-  --stem-drums: #ff7f86; --stem-bass: #ffa24d; --stem-midbass: #f2d23f; --stem-pads: #4fdc93;
+  --stem-drums: #ff7f86; --stem-bass: #ffa24d; --stem-midbass: #f2d23f; --stem-pad: #4fdc93; --stem-chords: #3fd9c2; --stem-guitar: #b4e05a; --stem-piano: #8f9bff;
   --stem-melody: #58c1ff; --stem-vocals: #bc92ff; --stem-sfx: #ff7cc8; --stem-original: #aab4c8;
 }
 /* ---- colour: light */
@@ -104,11 +104,11 @@
   --wave-bg: #f4f5f9;
   --shadow: 0 10px 40px rgba(20, 30, 60, 0.16);
   --scrim: rgba(20, 24, 36, 0.4);
-  --stem-drums: #c02a37; --stem-bass: #9e4f00; --stem-midbass: #806400; --stem-pads: #0c7240;
+  --stem-drums: #c02a37; --stem-bass: #9e4f00; --stem-midbass: #806400; --stem-pad: #0c7240; --stem-chords: #076a5d; --stem-guitar: #3f5a06; --stem-piano: #2c37a0;
   --stem-melody: #0a68ad; --stem-vocals: #7339cc; --stem-sfx: #ae1f79; --stem-original: #55607a;
 }
 /* piano keys: solid, saturated fills; each >= 3:1 against an unused white key (#ffffff), same in both themes (guarded by tests/test_v3.py) */
 :root {
-  --key-drums: #e0323f; --key-bass: #d2650a; --key-midbass: #a98300; --key-pads: #14914f;
+  --key-drums: #e0323f; --key-bass: #d2650a; --key-midbass: #a98300; --key-pad: #14914f; --key-chords: #0f9d8a; --key-guitar: #6a9a14; --key-piano: #4b5ce0;
   --key-melody: #2a7fd6; --key-vocals: #8d4fe6; --key-sfx: #d92f9b;
 }

@@ -1,4 +1,5 @@
-"""StemLab separation: 7 stems (drums, bass, mid bass, pads, melody, vocals, sfx).
+"""StemLab separation: up to 10 stems (drums, bass, mid bass, pad, chords, melody, guitar, piano, vocals, sfx);
+guitar / piano exist only with the Demucs engine (htdemucs_6s) and empty stems are hidden by the UI.
 
 Engine A: Demucs htdemucs_6s + DSP derivation of the 7 stems.
 Engine B ("quick"): DSP only (HPSS + centre-channel), lower quality.
@@ -24,7 +25,7 @@ HOP = 1024
 # ---- tunable constants -------------------------------------------------
 QUICK_BASS_CUTOFF_HZ = 200.0   # quick engine only: harmonic content below this = Bass, 200..320 Hz = Mid bass
 MIDBASS_LOW_HZ = 80.0          # harmonic music band 80..320 goes to mid bass
-UPPER_CUTOFF_HZ = 320.0        # harmonic music above this -> pads / melody
+UPPER_CUTOFF_HZ = 320.0        # harmonic music above this -> pad / chords / melody
 CROSSOVER_WIDTH = 0.20         # linear ramp over +-20% of the cutoff
 HPSS_MARGIN = 2.0              # music: harmonic/percussive separation margin
 QUICK_DRUM_MARGIN = 4.0        # quick engine: strong percussive margin
@@ -35,9 +36,10 @@ VOCAL_BAND_HZ = (200.0, 5000.0)
 SILENT_DB = -55.0              # stems below this RMS are "empty"
 
 STEMS = [
-    ("drums", "Drums"), ("bass", "Bass"), ("midbass", "Mid bass"), ("pads", "Pads"),
-    ("melody", "Melody"), ("vocals", "Vocals"), ("sfx", "SFX"),
+    ("drums", "Drums"), ("bass", "Bass"), ("midbass", "Mid bass"), ("pad", "Pad"), ("chords", "Chords"),
+    ("melody", "Melody"), ("guitar", "Guitar"), ("piano", "Piano"), ("vocals", "Vocals"), ("sfx", "SFX"),
 ]
+OPTIONAL_STEMS = ("guitar", "piano")        # only produced by htdemucs_6s (not by the Quick engine)
 STEM_FILES = {sid: f"{i + 1:02d}_{sid}.wav" for i, (sid, _) in enumerate(STEMS)}
 
 Progress = Callable[[float, str], None]
@@ -73,6 +75,11 @@ def load_audio(path: Path) -> np.ndarray:
     if sr != SR:
         y = np.stack([librosa.resample(c, orig_sr=sr, target_sr=SR) for c in y])
     return np.ascontiguousarray(y.astype(np.float32))
+
+
+def present_stems(stems: dict) -> list:
+    """The master STEMS entries (id, label) that exist in `stems`, in order."""
+    return [(sid, label) for sid, label in STEMS if sid in stems]
 
 
 def write_stems(stems: Dict[str, np.ndarray], out_dir: Path) -> Dict[str, float]:
@@ -158,31 +165,70 @@ def _split_pads(mag: np.ndarray) -> np.ndarray:
     return m.astype(np.float32)
 
 
-# ---- derive 7 stems ------------------------------------------------------
+CHORD_PC_REL = 0.4             # a pitch class counts as "sounding" when it has >= this share of the frame's strongest one
+CHORD_MIN_PCS = 2              # one or two pitch classes = single line (melody); three or more = chord
+TONAL_KERNEL_BINS = 41           # median along frequency (~440 Hz) = the noise floor a note's peak has to stand out of
+TONAL_MARGIN = 3.0
+CHORD_SMOOTH_S = 0.12          # smoothing of the chord-ness over time
+
+
+def _chord_mask(res_mag: np.ndarray) -> np.ndarray:
+    """(F,T) 0..1: how chord-like (several pitch classes at once) each frame of the non-sustained harmonic residual is.
+    Simple polyphony count on a folded (12 pitch class) spectrum - an approximation, not a transcriber."""
+    f = _freqs()
+    ok = (f >= 130.0) & (f <= 4200.0)
+    pc = np.zeros(len(f), dtype=int)
+    pc[ok] = np.round(12 * np.log2(f[ok] / 261.6256)).astype(int) % 12
+    chroma = np.zeros((12, res_mag.shape[1]), dtype=np.float32)
+    for k in range(12):
+        sel = ok & (pc == k)
+        if sel.any():
+            chroma[k] = res_mag[sel].sum(axis=0)
+    mx = chroma.max(axis=0, keepdims=True) + 1e-9
+    n = (chroma >= CHORD_PC_REL * mx).sum(axis=0).astype(np.float32)
+    n[mx[0] < 1e-3 * (mx.max() + 1e-9)] = 0.0              # near-silent frames: nothing to call a chord
+    c = np.clip(n - CHORD_MIN_PCS, 0.0, 1.0)
+    k = max(3, int(CHORD_SMOOTH_S * SR / HOP) | 1)
+    c = ndi.uniform_filter1d(c, size=k, mode="nearest")
+    return np.broadcast_to(np.clip(c, 0, 1)[None, :], res_mag.shape).astype(np.float32)
+
+
+# ---- derive stems ------------------------------------------------------
 def derive_stems(drums: np.ndarray, bass: Optional[np.ndarray], music: np.ndarray,
                  vocals: np.ndarray, progress: Progress,
-                 bass_from_music: bool = False) -> Dict[str, np.ndarray]:
-    """drums/bass/music/vocals are (2,N). If bass is None the bass is taken from `music` (quick engine)."""
+                 extras: Optional[Dict[str, np.ndarray]] = None) -> Dict[str, np.ndarray]:
+    """drums/bass/music/vocals are (2,N). If bass is None the bass is taken from `music` (quick engine).
+    `extras` = {"guitar": .., "piano": ..} from htdemucs_6s: they are stems of their own and are NOT part of `music`."""
     n = music.shape[1]
-    progress(0.0, "Splitting pads / melody")
+    progress(0.0, "Splitting pads / chords / melody")
     M = _stft(music)
     mag = _mono_mag(M)
     mH, mP = _hpss_masks(mag, HPSS_MARGIN)
-    progress(0.2, "Splitting pads / melody")
+    progress(0.2, "Splitting pads / chords / melody")
 
     hp_up = _hp_mask(UPPER_CUTOFF_HZ)
     hp_lo = _hp_mask(MIDBASS_LOW_HZ)
     below = 1.0 - hp_lo                      # <80 Hz  -> bass
     mid = hp_lo * (1.0 - hp_up)              # 80-320  -> mid bass
-    upper = hp_up                            # >320    -> pads / melody
+    upper = hp_up                            # >320    -> pad / chords / melody
 
     harm = M * mH
     sfx_S = M * mP
     up_S = harm * upper
     pad_mask = _split_pads(mag * mH * upper[:, :1])
-    progress(0.6, "Splitting pads / melody")
-    pads_S = up_S * pad_mask
-    mel_S = up_S * (1.0 - pad_mask)
+    progress(0.6, "Splitting pads / chords / melody")
+    pad_S = up_S * pad_mask                                   # sustained notes / texture -> Pad
+    res_S = up_S * (1.0 - pad_mask)                           # harmonic but not sustained: chord hits vs single lines
+    # Short chord stabs are "percussive" to HPSS (they last < ~0.7 s) and would end up in SFX: rescue the tonal ones
+    # (narrow spectral peaks, unlike noise / drum residue) when they are chord-like, i.e. several notes at once.
+    mag_p = mag * (1.0 - mH) * upper[:, 0:1]
+    floor = perf.pmedian(mag_p, (TONAL_KERNEL_BINS, 1), "nearest")
+    tm = _soft(mag_p, floor * TONAL_MARGIN)
+    cm = _chord_mask(mag * upper[:, 0:1] * (mH * (1.0 - pad_mask) + (1.0 - mH) * tm))
+    moved_S = sfx_S * upper * (tm * cm)
+    sfx_S = sfx_S - moved_S
+    chords_S = res_S * cm + moved_S                           # several notes at once, short -> Chords
+    mel_S = res_S * (1.0 - cm)
     mid_S = harm * mid
     sub_S = harm * below
 
@@ -202,12 +248,16 @@ def derive_stems(drums: np.ndarray, bass: Optional[np.ndarray], music: np.ndarra
         "drums": drums,
         "bass": _istft(bass_S, n),
         "midbass": _istft(midbass_S, n),
-        "pads": _istft(pads_S, n),
+        "pad": _istft(pad_S, n),
+        "chords": _istft(chords_S, n),
         "melody": _istft(mel_S, n),
         "vocals": vocals,
         "sfx": _istft(sfx_S, n),
     }
-    progress(1.0, "Splitting pads / melody")
+    for k in OPTIONAL_STEMS:
+        if extras and k in extras:
+            out[k] = extras[k]
+    progress(1.0, "Splitting pads / chords / melody")
     return out
 
 
@@ -390,13 +440,14 @@ def separate_demucs(y: np.ndarray, progress: Progress, quality: str = "standard"
     src = _demucs_run("htdemucs_6s", wav, cfg["shifts"], progress, 0.02, hi6, warn, cfg["overlap"])
     src = {k: v * sd + mu for k, v in src.items()}
     drums, bass, vocals = src["drums"], src["bass"], src["vocals"]
-    music = src["other"] + src.get("guitar", 0) + src.get("piano", 0)
+    extras = {k: src[k] for k in OPTIONAL_STEMS if k in src}
+    music = src["other"]
     if cfg["ft"]:
         try:
             ft = _demucs_run("htdemucs_ft", wav, 1, progress, hi6, 0.65, warn, cfg["overlap"])
             ft = {k: v * sd + mu for k, v in ft.items()}
             drums, bass, vocals = ft["drums"], ft["bass"], ft["vocals"]
-            music = (y - drums - bass - vocals).astype(np.float32)
+            music = (y - drums - bass - vocals - sum(extras.values())).astype(np.float32)
         except Exception as e:
             if warn:
                 warn(f"High quality: htdemucs_ft unavailable ({e}); drums/bass/vocals come from htdemucs_6s instead.")
@@ -404,13 +455,13 @@ def separate_demucs(y: np.ndarray, progress: Progress, quality: str = "standard"
         try:
             from . import neural
             vocals = neural.vocals(y, progress, hi6, 0.65)
-            music = (y - drums - bass - vocals).astype(np.float32)
+            music = (y - drums - bass - vocals - sum(extras.values())).astype(np.float32)
             LAST_INFO["vocal_model"] = neural.MODEL_INFO[neural.VOCAL_MODEL]["label"]
         except Exception as e:
             if warn:
                 warn(f"Best quality: the RoFormer vocal model is unavailable ({str(e)[:220]}); vocals come from htdemucs_6s instead "
                      "(same as Standard quality).")
-    return derive_stems(drums, bass, music, vocals, lambda p, s: progress(0.65 + 0.3 * p, s))
+    return derive_stems(drums, bass, music, vocals, lambda p, s: progress(0.65 + 0.3 * p, s), extras)
 
 
 # ---- drum sub-stems (band + transient masks) ------------------------------------
@@ -437,6 +488,40 @@ def drum_substems(drums: np.ndarray) -> Dict[str, np.ndarray]:
     snare_S = S * mid * mP
     hats_S = S * high * mP
     return {"kick": _istft(kick_S, n), "snare": _istft(snare_S, n), "hats": _istft(hats_S, n)}
+
+
+VOCAL_SUBS = [("lead", "Lead vocal"), ("backing", "Backing vocals")]
+SUB_PARENT = {**{sid: "drums" for sid, _ in SUB_STEMS}, **{sid: "vocals" for sid, _ in VOCAL_SUBS}}
+ALL_SUBS = SUB_STEMS + VOCAL_SUBS
+VOCAL_CENTRE_POWER = 3.0       # approximate lead/backing: how hard "centred" is separated from "wide"
+
+
+def vocal_parts_approx(vocals: np.ndarray) -> Dict[str, np.ndarray]:
+    """Approximate lead / backing without a model: lead = what is centred in the stereo image, backing = what is wide.
+    A soft per-bin mask on mid vs side, so lead + backing == vocals exactly. Mono vocals -> everything is 'lead'."""
+    n = vocals.shape[1]
+    S = _stft(vocals)
+    mid, side = (S[0] + S[1]) / 2, (S[0] - S[1]) / 2
+    m = _soft(np.abs(mid), np.abs(side), VOCAL_CENTRE_POWER)
+    m = ndi.uniform_filter(m, size=(3, 5), mode="nearest")
+    lead_S = S * m
+    return {"lead": _istft(lead_S, n), "backing": (vocals - _istft(lead_S, n)).astype(np.float32)}
+
+
+def vocal_parts(vocals: np.ndarray, progress: Progress, warn: Callable[[str], None]) -> Tuple[Dict[str, np.ndarray], str]:
+    """Lead / backing: the karaoke RoFormer (audio-separator) when it loads, else the approximate mid/side split.
+    Returns (parts, method) with method "model" or "approx"."""
+    try:
+        from . import neural
+        if not neural.package_available():
+            raise neural.NeuralUnavailable("the audio-separator package is not installed - re-run setup to add it")
+        return neural.karaoke(vocals, progress, 0.0, 0.95), "model"
+    except Cancelled:
+        raise
+    except Exception as e:
+        warn("The AI lead / backing model is unavailable (" + str(e)[:200] + "); using the approximate centre / sides split instead.")
+        progress(0.95, "Approximate lead / backing")
+        return vocal_parts_approx(vocals), "approx"
 
 
 def write_substems(subs: Dict[str, np.ndarray], out_dir: Path) -> Dict[str, float]:
