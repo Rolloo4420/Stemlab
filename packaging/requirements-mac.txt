@@ -1,0 +1,17 @@
+# Added on top of packaging/mac-conda.lock. Wheels only, all marked for macOS 11 or older; installed with --no-deps.
+demucs==4.1.0
+audio-separator==0.49.1
+lameenc==1.9.0
+pywebview==6.2.1
+bottle==0.13.5
+typing_extensions==4.16.0
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-Quartz==13.1
+pyobjc-framework-WebKit==13.1
+pyobjc-framework-security==13.1
+pyobjc-framework-UniformTypeIdentifiers==13.1
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+macholib==1.16.4

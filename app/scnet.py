@@ -70,6 +70,9 @@ def _sha256(path: Path) -> str:
 def weights(size: str, progress: Optional[Callable[[str], None]] = None) -> Path:
     """Path of the verified checkpoint; downloads it first (temp name, SHA-256 checked, then renamed)."""
     info = MODELS[size]
+    shipped = Path(__file__).resolve().parent / "models" / "scnet" / info["file"]          # inside the desktop app
+    if shipped.exists() and _sha256(shipped) == info["sha256"]:
+        return shipped
     dst = models_dir() / info["file"]
     if dst.exists():
         if _sha256(dst) == info["sha256"]:

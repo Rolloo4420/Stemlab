@@ -402,7 +402,10 @@ MIN_CUDA_FREE_MB = 3000     # htdemucs at its native 7.8 s segment needs roughly
 
 
 def pick_device() -> str:
-    """cuda (only with enough free VRAM) > mps (Apple Silicon) > cpu. MPS/CUDA are only *tried*: any failure falls back to CPU."""
+    """cuda (only with enough free VRAM) > mps (Apple Silicon) > cpu. MPS/CUDA are only *tried*: any failure falls back to CPU.
+    STEMLAB_DEVICE=cpu forces the CPU."""
+    if os.environ.get("STEMLAB_DEVICE") == "cpu":
+        return "cpu"
     try:
         import torch
         if torch.cuda.is_available():

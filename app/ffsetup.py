@@ -41,8 +41,9 @@ def ensure_ffmpeg() -> Optional[str]:
         return shutil.which("ffmpeg")
     name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
     ws = Path(os.environ.get("STEMLAB_WORKSPACE") or (ROOT / "workspace"))
-    exe = None
-    for folder in (ROOT / "bin", ws / "bin"):
+    exe = src if src.name == name else None          # already called ffmpeg (conda): a copy would lose its libraries
+    folders = (ws / "bin",) if getattr(sys, "frozen", False) else (ROOT / "bin", ws / "bin")     # never write into the app
+    for folder in (() if exe else folders):
         try:
             folder.mkdir(parents=True, exist_ok=True)
             _link_or_copy(src, folder / name)

@@ -10,3 +10,5 @@ bin/
 *.tmp
 dist/
 .DS_Store
+app/models/scnet/
+build/

@@ -274,13 +274,15 @@ function updateDeviceChip(job) {
   chip.hidden = !chip.textContent;
 }
 fetch('/api/engines').then((r) => r.json()).then((j) => {
-  S.platform = (new URLSearchParams(location.search).get('platform')) || j.platform || 'other'; S.lowMem = !!j.low_memory; S.exportDir = j.export_dir || ''; S.engineDevice = j.device;
+  S.platform = (new URLSearchParams(location.search).get('platform')) || j.platform || 'other'; S.lowMem = !!j.low_memory; S.desktop = !!j.desktop; document.documentElement.classList.toggle('desktop', S.desktop); S.exportDir = j.export_dir || ''; S.engineDevice = j.device;
   updateDeviceChip(null);
   if (!j.demucs) {
     $('engine').value = 'quick';
     $('engineNote').textContent = 'The AI engine (PyTorch) is not installed/importable here — only the Quick engine is available.';
   } else {
-    $('engineNote').textContent = 'The AI model is downloaded on first use (internet needed once, about 42 MB; High about 169 MB). If anything fails StemLab falls back to a simpler engine, with a warning.';
+    $('engineNote').textContent = S.desktop
+      ? 'The Fast AI model is included, so it works without internet. High downloads about 169 MB the first time. If anything fails StemLab falls back to a simpler engine, with a warning.'
+      : 'The AI model is downloaded on first use (internet needed once, about 42 MB; High about 169 MB). If anything fails StemLab falls back to a simpler engine, with a warning.';
   }
   if (j.neural && !j.neural.package) {
     $('engineNote').textContent += ' The AI drum model and AI lead / backing split need the optional audio-separator package (setup installs it); without it StemLab uses a simpler split, with a warning.';
@@ -789,7 +791,7 @@ function renderStems(info) {
     const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
     const fname = dragName(st.index, st.label, trackName);
     const handle = dragHandle(`/api/jobs/${S.jobId}/stems/${st.id}.wav`, fname, 'Drag this stem out of the browser into Finder / Explorer / the desktop, or try dropping it onto an Ableton track. It is the full-length original stem (no start offset, no transpose) - use Export for those. Dropping straight into Ableton may not work in every browser.');
-    const ctrls = h('div', { class: 'ctrls' }, handle, muteB, soloB, vol, dl);
+    const ctrls = h('div', { class: 'ctrls' }, S.desktop ? null : handle, muteB, soloB, vol, dl);
     ui.ctrls = ctrls;
 
     const lvl = clamp((st.rms_db + 60) / 60, 0, 1);
@@ -907,7 +909,7 @@ function buildKidRow(sb, parent) {
   const { muteB, soloB, vol } = muteSoloVol(sb, ui);
   const url = `/api/jobs/${S.jobId}/stems/${sb.id}.wav`;
   const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
-  const ctrls = h('div', { class: 'ctrls' }, dragHandle(url, dragName(parent.index, parent.label + ' ' + sb.label, trackName), 'Drag this part out as a WAV file'), muteB, soloB, vol,
+  const ctrls = h('div', { class: 'ctrls' }, S.desktop ? null : dragHandle(url, dragName(parent.index, parent.label + ' ' + sb.label, trackName), 'Drag this part out as a WAV file'), muteB, soloB, vol,
     h('a', { class: 'btn sm', href: url, download: '', text: 'WAV', title: 'Download this part as a WAV, same quality as your song' }));
   const name = h('div', { class: 'stem-name' }, h('span', { class: 'dot' }), h('span', { class: 'nm', text: sb.label }));
   const level = h('div', { class: 'level num' }, h('div', { class: 'level-bar' }, h('i', { style: `width:${Math.round(clamp((sb.rms_db + 60) / 60, 0, 1) * 100)}%` })), h('span', { text: sb.rms_db + ' dBFS' }));

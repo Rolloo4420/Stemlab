@@ -87,7 +87,7 @@ def _load_job(job_id: str) -> dict:
     except Exception:
         raise HTTPException(404, "Unknown job")
     if job.get("status") in ("queued", "running"):   # server restarted mid-job
-        job["status"], job["stage"], job["error"] = "error", "Interrupted", "Server restarted during this job."
+        job["status"], job["stage"], job["error"] = "error", "Interrupted", "StemLab was closed during this job."
     return job
 
 
@@ -352,7 +352,18 @@ def engines():
     from . import neural, bpitch
     return {"demucs": separation.demucs_available(), "quick": True, **separation.device_info(),
             "neural": neural.status(), "basic_pitch": bpitch.available(),
-            "platform": plat, "export_dir": str(export_root()), "low_memory": perf.low_memory()}
+            "platform": plat, "export_dir": str(export_root()), "low_memory": perf.low_memory(),
+            "desktop": bool(os.environ.get("STEMLAB_DESKTOP"))}
+
+
+FOCUS_HOOK = None            # desktop app: bring the window to the front
+
+
+@app.post("/api/focus")
+def focus_window():
+    if FOCUS_HOOK:
+        FOCUS_HOOK()
+    return {"ok": bool(FOCUS_HOOK)}
 
 
 @app.post("/api/jobs")

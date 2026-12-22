@@ -79,6 +79,9 @@ def run_in_worker(kind: str, payload: dict, on_state: Callable[[dict], None], ca
 # ---- child -------------------------------------------------------------------------------------------------------------
 def _child_main(kind: str, payload: dict, send, stop, hook: Optional[str]) -> None:
     lock = threading.Lock()
+    parent = mp.parent_process()
+    if parent is not None:                           # never outlive the app (quit, force quit, crash)
+        threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
 
     def post(tag: str, state: dict) -> None:
         with lock:
