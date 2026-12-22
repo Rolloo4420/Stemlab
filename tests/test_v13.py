@@ -62,16 +62,12 @@ def test_device():
 def test_stems_and_models(tmp):
     from app import analysis, separation
     seen = []
-    real = separation._demucs_run
+    real = separation._scnet_run
 
-    def fake(model, wav, shifts, progress, lo, hi, warn=None, overlap=0.25):
-        seen.append((model, shifts, overlap))
-        yy = wav.numpy()
-        src = {"drums": 0.6 * yy, "bass": 0.4 * yy, "other": 0 * yy, "vocals": 0 * yy}
-        if model == "htdemucs_6s":
-            src.update(guitar=0 * yy, piano=0 * yy)
-        return {k: v.astype(np.float32) for k, v in src.items()}
-    separation._demucs_run = fake
+    def fake(size, y, progress, lo, hi, warn=None):
+        seen.append(size)
+        return {k: (f * y).astype(np.float32) for k, f in (("drums", 0.6), ("bass", 0.4), ("other", 0.0), ("vocals", 0.0))}
+    separation._scnet_run = fake
     try:
         src = tmp / "tone.wav"
         t = np.arange(4 * SR) / SR
@@ -80,8 +76,7 @@ def test_stems_and_models(tmp):
             levels, used, _ = separation.separate(src, tmp / q, "demucs", lambda p, s: None, lambda m: None, q)
             names = sorted(p.name for p in (tmp / q).glob("*.wav"))
             check(used == "demucs" and names == [separation.STEM_FILES[s] for s in EIGHT], f"{q}: exactly the 8 stems are written")
-        check(seen[0] == ("htdemucs", 1, 0.1), f"Fast = htdemucs, shifts 1, overlap 0.1: {seen[0]}")
-        check([s[0] for s in seen[1:]] == ["htdemucs_6s", "htdemucs_ft"] and seen[1][1] == 2, f"High = htdemucs_6s x2 + htdemucs_ft: {seen[1:]}")
+        check(seen == ["small", "large"], f"Fast = SCNet small, High = SCNet large: {seen}")
         check(not (tmp / "fast" / "drums").exists(), "drum parts are not made during the main job")
         info = analysis.base_stem_reports(analysis.load_stems(tmp / "fast"), levels, {}, tmp / "fast")
         check([r["id"] for r in info["stems"]] == EIGHT and [r["index"] for r in info["stems"]] == list(range(1, 9)),
@@ -89,7 +84,7 @@ def test_stems_and_models(tmp):
         q = {r["id"] for r in info["stems"] if r["quiet"]}
         check({"vocals", "sfx", "melody"} <= q and "bass" not in q, f"quiet stems carry the badge flag: {sorted(q)}")
     finally:
-        separation._demucs_run = real
+        separation._scnet_run = real
 
 
 def test_blockwise():
@@ -205,11 +200,11 @@ def test_server(tmp):
     j = wait(jid)
     check(r.status_code == 200 and j["status"] == "done" and j["quality"] == "fast", f"Retry runs the failed job again: {j['status']} {j.get('error')}")
     check([s["id"] for s in j["stems_info"]["stems"]] == EIGHT and len(j["report"]["stems"]) == 8, "8 stems in stems_info and report")
-    check(any("stub model htdemucs " in w for w in j["warnings"]), "the Fast job used htdemucs")
+    check(any("stub model scnet-small" in w for w in j["warnings"]), "the Fast job used SCNet small")
     sp = json.loads((server.WORKSPACE / jid / "speed.json").read_text())
-    check(sp["peak_rss_mb"] and all(v > 0 for v in sp["peak_rss_mb"].values()) and "demucs" in sp["peak_rss_mb"], f"speed.json logs peak RSS per stage: {sp['peak_rss_mb']}")
+    check(sp["peak_rss_mb"] and all(v > 0 for v in sp["peak_rss_mb"].values()) and "sep" in sp["peak_rss_mb"], f"speed.json logs peak RSS per stage: {sp['peak_rss_mb']}")
     check(requests.post(f"{base}/api/jobs/{jid}/retry").status_code == 409, "a finished job cannot be retried")
-    check(all(requests.get(f"{base}/api/jobs/{jid}/stems/{s}.preview.mp3").status_code == 200 for s in EIGHT), "previews for all 8 stems")
+    check(not (server.WORKSPACE / jid / "previews").exists(), "no preview files: the player uses the WAVs")
     # split drums: on demand only
     check(requests.get(f"{base}/api/jobs/{jid}/split/drums").json()["status"] == "idle", "no drum parts until asked")
     r = requests.post(f"{base}/api/jobs/{jid}/split/drums").json()

@@ -321,7 +321,7 @@ def fake_demucs(y):
 
 
 def test_separate_wiring(tmp):
-    """separation.separate() with Demucs replaced by a stand-in (weights cannot be downloaded here): drum parts from the model
+    """separation.separate() with the AI model replaced by a stand-in (weights cannot be downloaded here): drum parts from the model
     (mocked 5 parts), RoFormer vocals for quality 'best', fallbacks and warnings."""
     from app import separation, neural, analysis
     dur = 8.0
@@ -332,8 +332,8 @@ def test_separate_wiring(tmp):
     src = tmp / "mix.wav"
     sf.write(str(src), (mix / np.abs(mix).max() * 0.8).T.astype(np.float32), SR, subtype="PCM_24")
     mixl = separation.load_audio(src)
-    orig_run, orig_drum, orig_voc = separation._demucs_run, neural.drum_parts, neural.vocals
-    separation._demucs_run = lambda name, wav, shifts, progress, lo, hi, warn=None, overlap=0.25: fake_demucs(mixl)
+    orig_run, orig_drum, orig_voc = separation._scnet_run, neural.drum_parts, neural.vocals
+    separation._scnet_run = lambda size, y, progress, lo, hi, warn=None: fake_demucs(mixl)
     five = {k: (drum_loop(dur)[:, :n] * 0.1).astype(np.float32) for k in ("kick", "snare", "toms", "hats", "cymbals")}
     ref_voc = np.stack([np.sin(2 * np.pi * 440 * t)] * 2).astype(np.float32) * 0.2 * 0.9
     neural.drum_parts = lambda drums, progress, lo=0, hi=1: five
@@ -371,12 +371,12 @@ def test_separate_wiring(tmp):
         check(any("RoFormer" in w and "Best quality" in w for w in warns) and any("DrumSep" in w for w in warns), f"both fall back with warnings: {[w[:60] for w in warns]}")
         check(method2 == "band" and separation.LAST_INFO["vocal_model"] is None, "job info says band split + no RoFormer")
         v2, _ = sf.read(str(out2 / separation.STEM_FILES["vocals"]), dtype="float32", always_2d=True)
-        check(np.corrcoef(v2[:, 0], fake_demucs(mixl)["vocals"][0])[0, 1] > 0.99, "fallback vocals are the htdemucs_6s vocals")
+        check(np.corrcoef(v2[:, 0], fake_demucs(mixl)["vocals"][0])[0, 1] > 0.99, "fallback vocals are the main model's vocals")
         check(sorted(p.stem for p in (out2 / "drums").glob("*.wav")) == ["hats", "kick", "snare"], "fallback writes the 3 band parts")
         info2 = analysis.base_stem_reports(analysis.load_stems(out2), levels, {}, out2)
         check([s["id"] for s in info2["sub_stems"]] == ["kick", "snare", "hats"], "fallback job lists only the 3 band parts")
     finally:
-        separation._demucs_run, neural.drum_parts, neural.vocals = orig_run, orig_drum, orig_voc
+        separation._scnet_run, neural.drum_parts, neural.vocals = orig_run, orig_drum, orig_voc
 
 
 def test_roformer_real(tmp):

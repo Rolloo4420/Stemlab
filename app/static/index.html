@@ -45,12 +45,12 @@
     <div class="controls">
       <label class="field" for="engine"><span class="lbl">Engine</span>
         <select id="engine">
-          <option value="demucs" data-est="standard">Demucs — AI (recommended)</option>
+          <option value="demucs" data-est="standard">AI (recommended)</option>
           <option value="quick" data-est="quick">Quick — no AI, fastest, lower quality</option>
         </select>
       </label>
       <label class="field" for="quality" id="qualityLbl"><span class="lbl">Speed</span>
-        <select id="quality" title="Fast: htdemucs, one pass, notes from the quick method. Aims to finish within 3 minutes. High: htdemucs_6s twice plus htdemucs_ft and the Basic Pitch notes, several times slower.">
+        <select id="quality" title="Fast: the SCNet model, notes from the quick method. Aims to finish within 3 minutes. High: the larger SCNet model and the Basic Pitch notes, several times slower.">
           <option value="fast" data-est="fast">Fast (recommended)</option>
           <option value="high" data-est="high">High (much slower)</option>
         </select>
@@ -253,8 +253,10 @@
       </div>
       <div class="card">
         <div class="lbl">Format</div>
-        <label class="chk"><input type="radio" name="exFmt" value="wav" checked> WAV · 24-bit, 44.1 kHz</label>
+        <label class="chk"><input type="radio" name="exFmt" value="wav" checked> <span id="exFmtWav">WAV, same quality as your song</span></label>
+        <label class="chk"><input type="radio" name="exFmt" value="flac"> FLAC, same sound, smaller file</label>
         <label class="chk"><input type="radio" name="exFmt" value="mp3"> MP3 · 256 kbps</label>
+        <div id="exSize" class="note"></div>
         <div class="lbl gap">Include</div>
         <label class="chk"><input type="checkbox" id="exMidi" checked> MIDI (melodic stems + chords)</label>
         <label class="chk"><input type="checkbox" id="exReport" checked> Analysis report (report.json)</label>

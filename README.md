@@ -6,7 +6,7 @@
 
 StemLab splits every track into the same **8 stems**: **Drums, Bass, Mid bass, Pad, Chords, Melody, Vocals and SFX** (quiet ones are marked, never hidden). It detects the **BPM, key, scale and chords**, shows the **notes each stem plays on a piano**, writes **MIDI**, and exports **Ableton-ready** files. **Split drums** and **Split vocals** run only when clicked. It runs offline on your computer (the AI models download once).
 
-**Compared with DJ and production software** (rekordbox, Serato, djay, VirtualDJ, Ableton Live 12, Engine DJ and similar): those typically separate **4 stems** (real time or pre-rendered) and give no per-stem notes, MIDI or chords. StemLab gives 8 stems plus notes, and targets the whole job in **3 minutes or less** for a 5-minute track in Fast mode. That target has not yet been measured on an Apple M1.
+Fast mode aims to finish the whole job in **3 minutes or less** for a 5-minute track. That target has not yet been measured on an Apple M1.
 
 ## Download
 Download **[StemLab-v1.3-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.3-windows.zip)** or **[StemLab-v1.3-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.3-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
@@ -36,7 +36,7 @@ See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source compone
 ### Fixes after real Windows testing
 - AI drum parts (DrumSep) and the Best (RoFormer) vocal model need an `ffmpeg` command; StemLab now provides one automatically (a copy of the bundled binary in `bin/`, added to PATH at start-up).
 - JSON files (report, job, stems, settings) are written atomically and read with retries, fixing random "Access is denied" errors on Windows.
-- Time estimates are per stage (Demucs, pad/melody split, AI drum parts, vocals, analysis), calibrated on a laptop CPU, and refined from the speeds measured on your machine (`workspace/speed.json`) and while the job runs.
+- Time estimates are per stage (separation, pad/melody split, AI drum parts, vocals, analysis), calibrated on a laptop CPU, and refined from the speeds measured on your machine (`workspace/speed.json`) and while the job runs.
 - Chord-strip bar numbers thin out so they stay readable; the WAV button in drum-part rows no longer wraps.
 
 
@@ -67,11 +67,11 @@ If an install ever fails, setup prints what is missing and which Python to insta
 
 ## Using the stems in Ableton
 - **Open in Finder / Explorer** (transport bar) opens the job's stems folder so you can drag the WAVs into Ableton.
-- **Export… > Export to folder** writes the chosen stems (24-bit WAV by default, MP3 optional) plus MIDI and the report into `~/Music/StemLab/<track name>/` with names like `01 Drums - My Track - 120bpm - Am.wav`, then opens that folder. (Override the location with the env var `STEMLAB_EXPORT_DIR`.)
+- **Export… > Export to folder** writes the chosen stems (WAV in your song's quality by default, FLAC or MP3 optional) plus MIDI and the report into `~/Music/StemLab/<track name>/` with names like `01 Drums - My Track - 120bpm - Am.wav`, then opens that folder. (Override the location with the env var `STEMLAB_EXPORT_DIR`.)
 - Every stem starts at sample 0 and is full length, so drop them on separate tracks at bar 1, set the project to the detected BPM and they line up.
 
 ## Use
-Drop one or **several** audio files (wav, mp3, flac, ogg, m4a, aac, aif/aiff — anything soundfile can't read is decoded with the bundled ffmpeg from `imageio-ffmpeg`), choose an engine (and Quality for Demucs), press **Split & analyze**: one job per file, queued one after another.
+Drop one or **several** audio files (wav, mp3, flac, ogg, m4a, aac, aif/aiff — anything soundfile can't read is decoded with the bundled ffmpeg from `imageio-ffmpeg`), choose an engine (and Speed for the AI engine), press **Split & analyze**: one job per file, queued one after another.
 
 Results appear progressively: as soon as separation finishes the stems can be played/downloaded; BPM, key, energy, chords and per-stem notes fill in while analysis continues.
 - **Scale** (top strip): `app/scales.py` scores 12 scales (major, natural/harmonic/melodic minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, major/minor pentatonic, blues) on every tonic from the note *events* of the pitched stems (bass, mid bass, pad, chords, melody, guitar, piano, vocals; bass overtones discounted), plus tonic evidence from bass, chords and the key finder. Reports fit %, runner-ups, deciding notes, safe notes and a confidence label (Confirmed only when the notes that separate it from the runner-up are clearly played). Stored under `scale` in report.json; `POST /api/jobs/{id}/settings {"scale":"D# lydian"|"auto"}` overrides it. In/out-of-key colouring, the scale piano and export file names (`...-D#Lydian`) follow the effective scale.
@@ -80,19 +80,27 @@ Results appear progressively: as soon as separation finishes the stems can be pl
 - **Notes per stem** with chips and a mini piano: only used keys are coloured (stronger = used more); mini pianos show the used range padded to whole octaves (max 3, pitch-class view 2); **Enlarge** shows the full used range (or all 88 keys). Yellow keys = sounding at the playhead (also when paused).
 - **Player**: mute/solo/volume per stem; **drag on any waveform or the chord strip** to set an A–B loop (snaps to bars of the beat grid; click = seek); **speed 50–150 %** (pitch follows); **metronome click** on the detected beat grid with its own volume. Space = play/pause.
 - **Split drums**: kick / snare / hats (and, with the DrumSep model, toms / cymbals) as rows of their own, made when you click.
-- **Export…**: pick stems (and drum parts), WAV or MP3, include MIDI + report, **transpose ±12 semitones** (stems except drums via `librosa.effects.pitch_shift`, MIDI, chords and the report's key are shifted). API: `GET /api/jobs/{id}/export?stems=bass,melody&fmt=mp3&midi=1&report=1&transpose=3`.
+- **Export…**: pick stems (and drum parts), WAV, FLAC or MP3, include MIDI + report, **transpose ±12 semitones** (stems except drums via `librosa.effects.pitch_shift`, MIDI, chords and the report's key are shifted). API: `GET /api/jobs/{id}/export?stems=bass,melody&fmt=mp3&midi=1&report=1&transpose=3`.
 - **Names** control (top right): sharps / flats / Camelot, applied across the UI. Light/dark theme button next to it (follows the system by default).
 - UI: hero strip with the key figures (BPM, key + confidence, Camelot, Energy /10, current chord); sticky transport bar; each stem = header strip + full-width waveform + notes accordion. On phones/narrow windows the transport hides speed/click (use a wider window for those).
 Keyboard: Space play/pause; in the enlarged piano Esc closes and ←/→ shift the octave window.
 Jobs are stored in `workspace/` (override with env `STEMLAB_WORKSPACE`) and listed under Recent jobs with file name, date, BPM, key, Camelot, energy and status. `?job=<id>` opens a stored job.
 
+## v1.4: files that match your song, cleaner drums, faster
+- **Stems are never deeper or wider than your song.** 16-bit, 8-bit and lossy uploads (mp3, m4a, ogg) give 16-bit WAV stems (TPDF dither); 24-bit, 32-bit and float give 24-bit; a mono song gives mono stems. A 16-bit 44.1 kHz stereo song gives stems of the same size as the song. An mp3 or m4a upload is compressed, so its WAV stems are necessarily bigger than it.
+- **Export** as WAV (same quality as your song, the default), FLAC (same sound, smaller) or MP3 256 kbps. The dialog shows the size.
+- **New separation model:** Fast = **SCNet** (small), High = **SCNet large**; `htdemucs` if SCNet cannot be loaded. Published Multisong SDR (ZFTurbo model zoo): htdemucs 9.16 average / 10.88 drums, SCNet small 8.87 / 10.79, SCNet large 9.28 / 11.23. So Fast is about as good as before and faster; High is the better-sounding one.
+- **Playback is the stem files themselves**: no MP3 preview step.
+- **Kick + snare + hats add up to the Drums stem**: nothing is gated or removed, and no part gets its own gain.
+- Updating from v1.3: replace the `app` folder. Python packages and launchers are unchanged.
+
 ## v1.3: 8 stems, faster, no crashes on 8 GB
 - **Fixed 8 stems.** Guitar and piano are part of the pool that Pad / Chords / Melody are derived from. Jobs made with v1.2 still open and export.
-- **Fast** (default): `htdemucs`, shifts=1, overlap 0.1, fast (CQT) notes. **High**: `htdemucs_6s` x2 + `htdemucs_ft` + Basic Pitch notes, several times slower.
-- Tempo, key, energy and a first scale come from the original mix while separation runs. Stems are playable before the notes finish; MP3 previews are encoded in the background.
+- **Fast** (default) with fast (CQT) notes; **High** with Basic Pitch notes, several times slower (v1.4 changed the models, see above).
+- Tempo, key, energy and a first scale come from the original mix while separation runs. Stems are playable before the notes finish; (v1.4 removed the MP3 previews.)
 - **3-minute budget:** if note detection would not fit, the remaining stems use the fast method and the job says so. Separation itself cannot be shortened: on a slow computer a long track can take longer.
 - **Crash-proofing:** every job and split runs in its own process. An out-of-memory kill or native crash fails that job with a message and a **Retry** button; the server keeps running.
-- **Low-memory mode** (8 GB RAM or less; `STEMLAB_LOW_MEM=1/0` overrides): at most 4 threads, 2 note workers, separation in 60 s chunks above 8 minutes. The pad / chord DSP runs in short blocks on every machine. Each job logs time and peak memory per stage in its `speed.json`.
+- **Low-memory mode** (8 GB RAM or less; `STEMLAB_LOW_MEM=1/0` overrides): at most 4 threads, 2 note workers, 3 separation workers, 2 DSP blocks at once. The pad / chord DSP runs in short blocks on every machine. Each job logs time and peak memory per stage in its `speed.json`.
 - **Split drums** is now on demand (band split; "Use the AI drum model" for DrumSep).
 - Apple Silicon GPU (MPS) is used on macOS 12.3+; macOS 11 uses the CPU.
 
@@ -111,20 +119,20 @@ Jobs are stored in `workspace/` (override with env `STEMLAB_WORKSPACE`) and list
 - **Ableton project (.als) — Experimental, not yet tested in Live.** *Export… > Ableton project (.als)* downloads a zip with `<track> Project/<track>.als` plus the WAVs: one audio track per selected stem at the detected tempo, one MIDI track per MIDI file, everything starting at bar 1. The `.als` (gzipped XML) is written from a small template of our own and checked for being well-formed and consistent, but it has **never been opened in Ableton Live** (none was available). If Live reports a problem, use the WAV + MIDI export instead. API: `GET /api/jobs/{id}/export-als`.
 
 ## Engines
-- **Demucs**: the first run downloads the model to the torch cache (internet once). Any failure other than running out of memory falls back to Quick with a warning. **Fast** = `htdemucs`; **High** = `htdemucs_6s` + `htdemucs_ft`. (Real weights could not be downloaded where this was developed.)
+- **AI**: the first run downloads the SCNet model (Fast 42 MB, High 169 MB) from the GitHub releases of `ZFTurbo/Music-Source-Separation-Training` into `models/`, checked against a pinned SHA-256. If it cannot be loaded, `htdemucs` is used; if that fails too, Quick; each step shows a warning. On the CPU several 11 s chunks are processed at once (one at a time for High). The SCNet GPU path (CUDA / Apple MPS) has not been tested on real hardware.
 - **Quick (DSP only)**: fast, noticeably lower quality (HPSS for drums, centre-channel for vocals).
 
 ### AI add-ons (v1.1 step 3)
 All optional and guarded: if a package or model cannot load, StemLab keeps the older method and shows a **warning** in the job.
 - **Audio-to-MIDI: Spotify Basic Pitch** (Apache-2.0). Used for every pitched stem, then the same timing clean-up as before (onset snap, octave smoothing, quantize). The 230 KB ONNX model ships inside StemLab (`app/models/basic_pitch/`, with its LICENSE + NOTICE) and runs on `onnxruntime` — **no TensorFlow**. (The `basic-pitch` pip package would pull TensorFlow on Python 3.12, so it is not installed.) If `onnxruntime` or the model is missing, the CQT method is used. If Basic Pitch finds under 30 % of the notes the CQT method finds on a stem (typical for pure sine sub-bass), that stem uses CQT and a warning names it. `STEMLAB_TRANSCRIBER=cqt` forces the old method; each stem's report says which one made its MIDI.
 - **Drum parts: DrumSep** (~438 MB, via `audio-separator`): only through *Split drums > Use the AI drum model*. Many times slower than the band split.
-- **Where things download from** (internet needed once per model): both model files and their configs come from **GitHub releases only** — `github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/` (the package's own mirror), falling back to `github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/`. Config data comes from `raw.githubusercontent.com/TRvlvr/application_data`. Nothing is fetched from Hugging Face by these add-ons (Demucs weights still come from `dl.fbaipublicfiles.com`). Files are stored in `StemLab/models/` (override: env `STEMLAB_MODELS_DIR`) and are checked with SHA-256 by audio-separator.
+- **Where things download from** (internet needed once per model): both model files and their configs come from **GitHub releases only** — `github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/` (the package's own mirror), falling back to `github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/`. Config data comes from `raw.githubusercontent.com/TRvlvr/application_data`. Nothing is fetched from Hugging Face by these add-ons (the htdemucs fallback weights come from `dl.fbaipublicfiles.com`). Files are stored in `StemLab/models/` (override: env `STEMLAB_MODELS_DIR`) and are checked with SHA-256 by audio-separator.
 - **Install**: `requirements.txt` adds `onnxruntime`; `requirements-extras.txt` is installed by setup with `pip install --no-deps -r requirements-extras.txt` (audio-separator's own dependency list pulls `onnx-weekly`, `diffq` — which needs a compiler on macOS — and other packages StemLab never uses; the pure-Python ones it needs are listed explicitly). If that step fails, everything else still works.
 
 ## How the stems are derived
-Demucs gives drums, bass, other, vocals (plus guitar and piano in High, which are added to "other"). Then (STFT soft masks, stereo kept):
-- Drums = Demucs drums. Vocals = Demucs vocals.
-- Bass = the complete Demucs bassline (sub and its upper harmonics) + harmonic content below 80 Hz. Quick engine: all harmonic content below ~200 Hz.
+The AI model gives drums, bass, other, vocals. Then (STFT soft masks, stereo kept):
+- Drums = the model's drums. Vocals = the model's vocals. No EQ, compression or limiting is applied.
+- Bass = the complete model bassline (sub and its upper harmonics) + harmonic content below 80 Hz. Quick engine: all harmonic content below ~200 Hz.
 - Mid bass = harmonic 80–320 Hz of "other" only; in Quick, the harmonic 200–320 Hz band.
 - Stems flagged **Sub-heavy** (>80% of energy below 120 Hz) are hard to hear on laptop speakers; use headphones or the **Sub monitor** switch in the transport (playback only, never changes exports).
 - SFX = percussive part (HPSS) of the music: risers, impacts, noise.
@@ -139,7 +147,7 @@ The UI motion is adapted from the transitions.dev recipes (using them inside an 
 ## Limitations
 - Pad/chords/melody/mid-bass/SFX are DSP splits on top of the AI model: approximate, with some bleed.
 - Note detection is approximate (harmonics can add spurious notes, SFX are mostly noise). Key detection can pick the relative major/minor; both are shown.
-- Browser playback decodes all stems in memory (long tracks use a lot of RAM).
+- Browser playback decodes all stems in memory (about 900 MB for a 5-minute stereo song).
 - Drums have no MIDI. Kick tuning is read from the kick's tonal tail (verified on synthetic F1/G1/A1 kicks); the Quick engine's drums stem has no tail, so it reports "not measurable".
 - Chord detection is approximate (templates on chroma): inversions, extended/altered chords and dense mixes can be misread; chord-change phase relies on the beat grid.
 - Exports with transpose or MP3 take a while on long tracks (pitch-shifting is done server-side).

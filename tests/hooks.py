@@ -13,6 +13,12 @@ def stub_demucs():
     """Demucs replaced by a stand-in (weights cannot be downloaded here); records which model ran."""
     from app import neural, separation
 
+    def fake_scnet(size, y, progress, lo, hi, warn=None):
+        progress(hi, f"Separating (SCNet{' large' if size == 'large' else ''}) 100%")
+        if warn:
+            warn(f"stub model scnet-{size}")
+        return {k: np.ascontiguousarray(f * y, dtype=np.float32) for k, f in (("drums", 0.5), ("bass", 0.2), ("other", 0.2), ("vocals", 0.1))}
+
     def fake(model_name, wav, shifts, progress, lo, hi, warn=None, overlap=0.25):
         yy = wav.numpy()
         progress(hi, f"Separating ({model_name}) 100%")
@@ -22,7 +28,7 @@ def stub_demucs():
         if model_name == "htdemucs_6s":
             src.update(guitar=0.05 * yy, piano=0.05 * yy)
         return {k: np.ascontiguousarray(v, dtype=np.float32) for k, v in src.items()}
-    separation._demucs_run = fake
+    separation._scnet_run, separation._demucs_run = fake_scnet, fake
     neural.package_available = lambda: False
 
 
@@ -31,7 +37,7 @@ def _break(action):
 
     def boom(*a, **kw):
         action()
-    separation._demucs_run = boom
+    separation._scnet_run = separation._demucs_run = boom
 
 
 def hard_crash():
@@ -49,11 +55,11 @@ def slow_job():
     from app import separation
     real = separation.separate
 
-    def fake(path, out_dir, engine, progress, warn, quality="fast", y=None):
+    def fake(path, out_dir, engine, progress, warn, quality="fast", y=None, **kw):
         name = json.loads((Path(path).parent / "job.json").read_text()).get("filename", "")
         if name.lower().startswith("slow"):
             for i in range(600):
                 progress(i / 600 * 0.5, f"Separating (htdemucs) {i // 6}%")
                 time.sleep(0.05)
-        return real(path, out_dir, engine, progress, warn, quality, y=y)
+        return real(path, out_dir, engine, progress, warn, quality, y=y, **kw)
     separation.separate = fake

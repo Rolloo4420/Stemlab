@@ -6,12 +6,13 @@ please check the upstream projects for the full texts.
 ## Included in this repository
 | Component | Licence | Where |
 |---|---|---|
+| **SCNet** model code (condensed), © 2024 starrytong and © 2024 Roman Solovyev (ZFTurbo) | MIT | `app/scnet.py` (notice in the file) |
 | **Basic Pitch** ONNX model (`nmp.onnx`) © Spotify AB | Apache-2.0 | `app/models/basic_pitch/` (with `LICENSE-Apache-2.0.txt` and `NOTICE.txt`) |
 
 ## Python packages installed by `setup.bat` / `setup.command` (not redistributed here)
 | Package | Licence | Used for |
 |---|---|---|
-| **Demucs** (Meta / Facebook Research) | MIT | stem separation (`htdemucs`, `htdemucs_6s`, `htdemucs_ft`) |
+| **Demucs** (Meta / Facebook Research) | MIT | fallback stem separation (`htdemucs`) |
 | **audio-separator** (Nomad Karaoke) | MIT | runs the optional DrumSep and RoFormer models |
 | **PyTorch** | BSD-3-Clause | neural network runtime |
 | **librosa** | ISC | audio analysis |
@@ -27,7 +28,8 @@ please check the upstream projects for the full texts.
 ## AI models downloaded on first use (not part of this repository)
 | Model | Author | Licence | Downloaded from |
 |---|---|---|---|
-| `htdemucs`, `htdemucs_6s`, `htdemucs_ft` | Meta / Facebook Research (Demucs) | MIT | `dl.fbaipublicfiles.com` (via torch hub) |
+| SCNet `scnet_checkpoint_musdb18.ckpt` (42 MB) and `SCNet-large_starrytong_fixed.ckpt` (169 MB) | starrytong (SCNet), released by ZFTurbo | MIT repositories; see the release pages | `github.com/ZFTurbo/Music-Source-Separation-Training` releases `v.1.0.6` and `v1.0.9` |
+| `htdemucs` (fallback only) | Meta / Facebook Research (Demucs) | MIT | `dl.fbaipublicfiles.com` (via torch hub) |
 | `MDX23C-DrumSep-aufr33-jarredou.ckpt` (DrumSep, ~438 MB) | aufr33 and jarredou | see the model's release page | `github.com/nomadkaraoke/python-audio-separator` releases (`model-configs`), second choice `github.com/TRvlvr/model_repo` releases |
 | `vocals_mel_band_roformer.ckpt` (~913 MB) | Kimberley Jensen (Mel-Band RoFormer, after Wang et al.) | see the model's release page | same GitHub hosts as above |
 

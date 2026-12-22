@@ -274,13 +274,13 @@ function updateDeviceChip(job) {
   chip.hidden = !chip.textContent;
 }
 fetch('/api/engines').then((r) => r.json()).then((j) => {
-  S.platform = (new URLSearchParams(location.search).get('platform')) || j.platform || 'other'; S.exportDir = j.export_dir || ''; S.engineDevice = j.device;
+  S.platform = (new URLSearchParams(location.search).get('platform')) || j.platform || 'other'; S.lowMem = !!j.low_memory; S.exportDir = j.export_dir || ''; S.engineDevice = j.device;
   updateDeviceChip(null);
   if (!j.demucs) {
     $('engine').value = 'quick';
-    $('engineNote').textContent = 'Demucs is not installed/importable here — only the Quick engine is available.';
+    $('engineNote').textContent = 'The AI engine (PyTorch) is not installed/importable here — only the Quick engine is available.';
   } else {
-    $('engineNote').textContent = 'Demucs downloads its model on first use (internet needed once). If anything fails it falls back to Quick with a warning.';
+    $('engineNote').textContent = 'The AI model is downloaded on first use (internet needed once, about 42 MB; High about 169 MB). If anything fails StemLab falls back to a simpler engine, with a warning.';
   }
   if (j.neural && !j.neural.package) {
     $('engineNote').textContent += ' The AI drum model and AI lead / backing split need the optional audio-separator package (setup installs it); without it StemLab uses a simpler split, with a warning.';
@@ -340,7 +340,7 @@ function showWarnings(list) {
 const HERO = ['tileScale', 'tileBpm', 'tileKey', 'tileCam', 'tileEnergy', 'tileChord'];
 function reveal(id) { $(id).classList.add('is-revealed'); const sk = $(id).querySelector('.t-skel-skeleton'); if (sk) setTimeout(() => sk.classList.remove('is-pulsing'), 500); }
 function resetResults() {
-  S.info = null; S.report = null; S.stemsRendered = false; S.buffers = {}; S.ui = {}; S.loop = { a: null, b: null, on: false };
+  S.info = null; S.report = null; S.stemsRendered = false; S.loadingStems = false; S.buffers = {}; S.ui = {}; S.loop = { a: null, b: null, on: false };
   S.rendered = {}; S.offset = 0; S.prevStatus = null; $('stems').textContent = ''; $('origRow').textContent = ''; S.origBuf = null; S.origFor = null; S.hasOrig = null; S.duration = 0;
   S.view = { z: 1, start: 0 }; S.ab = 'stems'; if (S.abSeg) S.abSeg.set('stems'); $('zoomScroll').hidden = true; $('zoomVal').textContent = '1×'; $('results').hidden = true; $('transport').hidden = true;
   $('emptyState').hidden = false;
@@ -377,9 +377,12 @@ function watchJob(id) {
   clearInterval(S.poll);
   $('progressBox').hidden = false; $('errorBox').hidden = true; $('etaText').textContent = ''; $('cancelBtn').hidden = false; $('cancelBtn').disabled = false;
   const f = $('progressFill'); f.classList.add('is-reset'); setProgress(0); void f.offsetWidth; f.classList.remove('is-reset');
+  let busy = false;
   const tick = async () => {
+    if (busy) return;
+    busy = true;
     let j;
-    try { j = await (await fetch('/api/jobs/' + id)).json(); } catch (e) { return; }
+    try { const r = await fetch('/api/jobs/' + id); if (!r.ok) return; j = await r.json(); } catch (e) { return; } finally { busy = false; }
     if (S.jobId !== id) return;
     setProgress(j.progress || 0);
     $('stageText').textContent = j.stage + (j.engine_used && j.engine_used !== j.engine ? ' (engine used: ' + j.engine_used + ')' : '');
@@ -455,8 +458,9 @@ function renderRecent() {
 async function deleteJob(j) {
   if (j.status === 'running' || j.status === 'queued') { toast('This job is still running — wait until it finishes.', 'err'); return; }
   if (!(await confirmDialog('Delete this job?', `"${j.filename || j.name}" and its stems will be removed from this computer. Files you already exported are not touched.`, 'Delete'))) return;
-  await fetch('/api/jobs/' + j.id, { method: 'DELETE' });
-  if (S.jobId === j.id) { stopPlayback(); resetResults(); S.jobId = null; }
+  const r = await fetch('/api/jobs/' + j.id, { method: 'DELETE' });
+  if (!r.ok) { let m = await r.text(); try { m = JSON.parse(m).detail || m; } catch (e) { /* plain */ } toast('Could not delete: ' + m, 'err'); return; }
+  if (S.jobId === j.id) { clearInterval(S.poll); $('progressBox').hidden = true; stopPlayback(); resetResults(); S.jobId = null; }
   loadRecent();
 }
 function openJob(j) {
@@ -781,7 +785,7 @@ function renderStems(info) {
     ui.canvas = canvas;
 
     const { muteB, soloB, vol } = muteSoloVol(st, ui);
-    const dl = h('a', { class: 'btn sm', href: `/api/jobs/${S.jobId}/stems/${st.id}.wav`, download: '', text: 'WAV', title: 'Download this stem as 24-bit WAV' });
+    const dl = h('a', { class: 'btn sm', href: `/api/jobs/${S.jobId}/stems/${st.id}.wav`, download: '', text: 'WAV', title: 'Download this stem as a WAV, same quality as your song' });
     const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
     const fname = dragName(st.index, st.label, trackName);
     const handle = dragHandle(`/api/jobs/${S.jobId}/stems/${st.id}.wav`, fname, 'Drag this stem out of the browser into Finder / Explorer / the desktop, or try dropping it onto an Ableton track. It is the full-length original stem (no start offset, no transpose) - use Export for those. Dropping straight into Ableton may not work in every browser.');
@@ -842,7 +846,7 @@ function addSplitControls(st, ui, row, ctrls) {
     const method = isDrums ? S.info.sub_method : S.info.vocal_split_method;
     note.textContent = isDrums
       ? (method === 'model' ? 'Separated from the drums stem by the DrumSep AI model (kick, snare, toms, hats, ride + crash as cymbals). While these rows are shown they play instead of the Drums row above.'
-        : 'Split from the drums stem by frequency band + transient masks (kick < 150 Hz, snare 150 Hz–6.5 kHz, hats/perc above). While these rows are shown they play instead of the Drums row above.')
+        : 'Split from the drums stem by frequency band (kick < 150 Hz, snare 150 Hz–6.5 kHz, hats/perc above); nothing is removed, the three add up to Drums. While these rows are shown they play instead of the Drums row above.')
       : (method === 'model' ? 'Lead / backing from the karaoke AI model (Mel-Band RoFormer). Lead + Backing = Vocals. While these rows are shown they play instead of the Vocals row above.'
         : 'APPROXIMATE split: lead = what is centred in the stereo image, backing = what is wide (the AI karaoke model could not be loaded). Lead + Backing = Vocals. Sources panned centre will blur together.');
     kidsBox.append(note);
@@ -904,7 +908,7 @@ function buildKidRow(sb, parent) {
   const url = `/api/jobs/${S.jobId}/stems/${sb.id}.wav`;
   const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
   const ctrls = h('div', { class: 'ctrls' }, dragHandle(url, dragName(parent.index, parent.label + ' ' + sb.label, trackName), 'Drag this part out as a WAV file'), muteB, soloB, vol,
-    h('a', { class: 'btn sm', href: url, download: '', text: 'WAV', title: 'Download this part as 24-bit WAV' }));
+    h('a', { class: 'btn sm', href: url, download: '', text: 'WAV', title: 'Download this part as a WAV, same quality as your song' }));
   const name = h('div', { class: 'stem-name' }, h('span', { class: 'dot' }), h('span', { class: 'nm', text: sb.label }));
   const level = h('div', { class: 'level num' }, h('div', { class: 'level-bar' }, h('i', { style: `width:${Math.round(clamp((sb.rms_db + 60) / 60, 0, 1) * 100)}%` })), h('span', { text: sb.rms_db + ' dBFS' }));
   return h('div', { class: 'stem kid', 'data-stem': sb.id, style: '--c:var(--stem-' + parent.id + ')' }, h('div', { class: 'stem-head' }, name, level, h('span', { class: 'spacer' }), ctrls), wave);
@@ -913,7 +917,7 @@ async function loadKids(kids) {
   const jobId = S.jobId;
   await Promise.all(kids.map(async (sb) => {
     try {
-      const buf = await decodeStem(jobId, sb, S.info.duration);
+      const buf = await decodeStem(jobId, sb);
       if (jobId !== S.jobId || !S.ui[sb.id]) return;
       S.buffers[sb.id] = buf;
       const g = S.ctx.createGain(); g.connect(S.ctx.destination); S.gains[sb.id] = g;
@@ -933,7 +937,7 @@ function fillStem(st, force) {
     summary.append(h('span', { class: 'sub num', text: 'Unpitched · ' + (st.hits || 0) + ' hits · ' + (st.density || 0) + ' hits/s' +
       (kp ? ' · kick tuned ≈ ' + nn(kp.note) + ' (' + kp.hz + ' Hz)' : ' · kick tuning not measurable') }));
     body.style.gridTemplateColumns = '1fr';
-    body.append(h('div', { class: 'kv', text: 'Drums are unpitched, so there is no piano view. The kick tuning is read from the tonal tail of the kick (100–250 ms after the hit) to help match an 808/sub bass. The Quick engine drops that tail, so it usually cannot be measured there; Demucs keeps it.' }));
+    body.append(h('div', { class: 'kv', text: 'Drums are unpitched, so there is no piano view. The kick tuning is read from the tonal tail of the kick (100–250 ms after the hit) to help match an 808/sub bass. The Quick engine drops that tail, so it usually cannot be measured there; the AI engine keeps it.' }));
     return;
   }
   if (st.quiet || st.empty) { summary.append(h('span', { class: 'sub', text: 'Quiet in this track — no notes detected.' })); return; }
@@ -1286,16 +1290,13 @@ function attachOriginal() {
   if (!S.ui.original) S.ui.original = { isOrig: true, stemId: 'original', mute: false, solo: false, vol: 1, events: [], canvas: document.querySelector('#origRow canvas:not(#rulerCanvas)') };
   applyGains(); requestAnimationFrame(drawAllWaves);
 }
-/* Playback uses the small MP3 previews (192 kbps; downloads/exports stay lossless WAV), fetched + decoded 3 at a time.
-   Quiet stems are decoded last, in the background, after Play is already enabled; their row shows the stored peaks until then.
-   If a preview is missing or decodes to a different length than the WAV would (>30 ms), that stem is loaded from the WAV instead. */
-async function decodeStem(jobId, st, wantDur) {
-  const get = async (u) => { const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status); return S.ctx.decodeAudioData(await r.arrayBuffer()); };
-  try {
-    const b = await get(`/api/jobs/${jobId}/stems/${st.id}.preview.mp3`);
-    if (!wantDur || Math.abs(b.duration - wantDur) < 0.03) return b;
-  } catch (e) { /* fall through to the WAV */ }
-  return get(`/api/jobs/${jobId}/stems/${st.id}.wav`);
+/* Playback decodes the stem WAVs themselves (they come from this computer), so what you hear is exactly the file: no MP3
+   step. 3 decoded at a time, 2 on 8 GB machines. Quiet stems are decoded last, in the background, after Play is already
+   enabled; their row shows the stored peaks until then. */
+async function decodeStem(jobId, st) {
+  const r = await fetch(`/api/jobs/${jobId}/stems/${st.id}.wav`);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return S.ctx.decodeAudioData(await r.arrayBuffer());
 }
 async function loadAudio(info) {
   if (S.playing) S.offset = pos();
@@ -1309,7 +1310,7 @@ async function loadAudio(info) {
   const t0 = performance.now();
   const one = async (st) => {
     try {
-      const buf = await decodeStem(jobId, st, info.duration);
+      const buf = await decodeStem(jobId, st);
       if (jobId !== S.jobId) return;
       S.buffers[st.id] = buf;
       const g = S.ctx.createGain(); S.gains[st.id] = g;
@@ -1320,7 +1321,7 @@ async function loadAudio(info) {
   };
   $('loadText').textContent = `Loading audio 0/${todo.length}…`;
   const queue = todo.slice();
-  await Promise.all([0, 1, 2].map(async () => { while (queue.length && jobId === S.jobId) await one(queue.shift()); }));
+  await Promise.all((S.lowMem ? [0, 1] : [0, 1, 2]).map(async () => { while (queue.length && jobId === S.jobId) await one(queue.shift()); }));
   if (jobId !== S.jobId) return;
   S.loadMs = Math.round(performance.now() - t0);
   S.loadingStems = false;
@@ -1332,7 +1333,7 @@ async function loadAudio(info) {
   for (const st of late) {                                   // silent stems: still available (mute/solo/waveform), but never in the way
     if (jobId !== S.jobId) return;
     await one(st);
-    if (jobId === S.jobId) { $('loadText').textContent = ''; applyGains(); drawAllWaves(); }
+    if (jobId === S.jobId) { $('loadText').textContent = ''; applyGains(); drawAllWaves(); if (S.playing) restartAt(pos()); }   // join the running playback
   }
   S.stemsAllLoaded = true;
 }
@@ -1609,7 +1610,16 @@ function exportSample() {
   const track = (recentList.find((j) => j.id === S.jobId) || {}).name || 'Track';
   return ['01 Drums', track, bpm ? bpm + 'bpm' : null, key || null].filter(Boolean).join(' - ') + '.' + document.querySelector('input[name=exFmt]:checked').value;
 }
+function updateExportSize() {
+  const f = (S.info && S.info.audio_format) || { bits: 24, channels: 2 };
+  $('exFmtWav').textContent = `WAV, same quality as your song (${f.bits}-bit ${f.channels === 1 ? 'mono' : 'stereo'}, 44.1 kHz)`;
+  const n = exStemIds().length, dur = S.duration || 0, fmt = document.querySelector('input[name=exFmt]:checked').value;
+  const wav = n * dur * 44100 * f.channels * f.bits / 8, size = fmt === 'mp3' ? n * dur * 32000 : wav;
+  const mb = (b) => (b < 1e7 ? (b / 1e6).toFixed(1) : Math.round(b / 1e6)) + ' MB';
+  $('exSize').textContent = !n || !dur ? '' : fmt === 'flac' ? `Audio: smaller than ${mb(wav)}, how much depends on the sound` : `Audio: about ${mb(size)} for ${n} file${n > 1 ? 's' : ''}`;
+}
 function updateExportDest() {
+  updateExportSize();
   const track = (recentList.find((j) => j.id === S.jobId) || {}).name || '<track>';
   const d = $('exDest'); d.textContent = '';
   d.append('Export to folder writes into ', h('code', { text: `${S.exportDir || '~/Music/StemLab'}/${track}/` }), ' (files like ', h('code', { text: exportSample() }),
@@ -1622,6 +1632,8 @@ $('exClose').addEventListener('click', closeExport);
 $('exportDlg').addEventListener('click', (e) => { if (e.target.id === 'exportDlg') closeExport(); });
 $('exAll').addEventListener('click', () => $('exStems').querySelectorAll('input').forEach((i) => { i.checked = !i.parentElement.classList.contains('sub-chk') && !(S.info.stems.find((x) => x.id === i.dataset.stem) || {}).empty; }));
 $('exNone').addEventListener('click', () => $('exStems').querySelectorAll('input').forEach((i) => { i.checked = false; }));
+['exAll', 'exNone'].forEach((id) => $(id).addEventListener('click', updateExportSize));
+$('exStems').addEventListener('change', updateExportSize);
 const setTr = (v) => { $('exTr').value = clamp(Math.round(+v || 0), -12, 12); updateExportKey(); updateExportDest(); };
 $('exDown').addEventListener('click', () => setTr(+$('exTr').value - 1));
 $('exUp').addEventListener('click', () => setTr(+$('exTr').value + 1));

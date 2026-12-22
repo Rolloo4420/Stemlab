@@ -126,7 +126,8 @@ def main():
         wav = tmp / "t.wav"
         make_track(wav, dur=12.0)
         y = separation.load_audio(wav)
-        separation._demucs_run = fake_demucs_factory(y)
+        fake = fake_demucs_factory(y)
+        separation._scnet_run = lambda size, mix, progress, lo, hi, warn=None: fake("htdemucs", __import__("torch").from_numpy(mix), 1, progress, lo, hi)
         server.WORKER_HOOK = "hooks:stub_demucs"                          # the server's jobs run in their own process
         neural.package_available = lambda: False                          # vocals split: approximate fallback, no download
         out = tmp / "stems"

@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from .ffsetup import ensure_ffmpeg
 ensure_ffmpeg()          # ffmpeg on PATH before audio-separator / pydub are ever imported
 from .fsutil import read_json, write_json
-from . import als, analysis, eta, jobrunner, media, perf, pitch, scales, separation
+from . import als, analysis, audiofmt, eta, jobrunner, media, perf, pitch, scales, separation
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = Path(__file__).resolve().parent / "static"
@@ -162,7 +162,7 @@ def _effective_report(rep: dict, settings: dict) -> dict:
 
 
 PUBLIC_KEYS = ("id", "name", "filename", "status", "progress", "stage", "engine", "engine_used", "quality", "warnings",
-               "error", "created", "stems_ready", "duration", "bpm", "key", "camelot", "energy", "device", "drum_parts", "drum_method", "vocal_model")
+               "error", "created", "stems_ready", "duration", "bpm", "key", "camelot", "energy", "device", "drum_parts", "drum_method", "vocal_model", "model")
 
 
 def _public(job: dict, with_report: bool = True) -> dict:
@@ -237,8 +237,6 @@ def record_stage_speeds(job: dict, stage_secs: dict) -> None:
         if st == "roformer" and not job.get("vocal_model"):
             continue
         f = secs / dur
-        if st == "demucs" and job.get("quality") == "high":
-            f /= 2.0
         k = eta.speed_key(st, dev)
         sp[k] = round(0.5 * sp[k] + 0.5 * f if k in sp else f, 4)
     try:
@@ -289,10 +287,6 @@ def _audio_duration(path: Path) -> Optional[float]:
         return float(librosa.get_duration(path=str(path)))
     except Exception:
         return None
-
-
-def make_previews(d: Path, ids: Optional[List[str]] = None) -> None:
-    jobrunner.make_previews(d, list(ids or STEM_IDS))
 
 
 def _clear_outputs(d: Path) -> None:
@@ -446,6 +440,7 @@ def retry_job(job_id: str):
     if not job.get("input") or not Path(job["input"]).exists():
         raise HTTPException(404, "The original file is gone - upload it again")
     _clear_outputs(d)
+    _forget_splits(job_id)
     if job.get("quality") != "fast":
         job["quality"] = "fast"
     job.update(status="queued", stage="Queued", progress=0.0, error=None, warnings=[], stems_ready=False, engine_used=None,
@@ -486,8 +481,11 @@ def delete_job(job_id: str):
     job = _load_job(job_id)
     if job.get("status") in ("queued", "running"):
         raise HTTPException(409, "Job is running")
+    if any(k[0] == job_id and v.get("status") == "running" for k, v in list(SPLITS.items())):
+        raise HTTPException(409, "A split is running for this job - cancel it first")
     with JOBS_LOCK:
         JOBS.pop(job_id, None)
+    _forget_splits(job_id)
     shutil.rmtree(d, ignore_errors=True)
     return {"ok": True}
 
@@ -594,18 +592,6 @@ def _nice_name(sid: str, idx: dict) -> tuple:
 @app.get("/api/jobs/{job_id}/stems/{name}")
 def get_stem(job_id: str, name: str):
     d = _job_dir(job_id)
-    if name.endswith(".preview.mp3"):
-        sid = _stem_id(name[:-len(".preview.mp3")], allow_sub=True)
-        mp = separation.preview_path(d, sid)
-        if not mp.exists():
-            if sid not in SUB_IDS and (JOBS.get(job_id) or {}).get("status") == "running":
-                raise HTTPException(404, "Preview is still being made")     # the player uses the WAV meanwhile
-            if not _stem_path(d, sid).exists():
-                raise HTTPException(404, "Stem not ready")
-            make_previews(d, [sid])                           # parts and jobs split before this version: made on first request, then cached
-        if not mp.exists():
-            raise HTTPException(404, "No preview")
-        return FileResponse(mp, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"})
     sid = _stem_id(name, allow_sub=True)
     p = _stem_path(d, sid)
     if not p.exists():
@@ -628,6 +614,11 @@ SPLITS: dict = {}            # (job_id, part) -> {"status": running|done|error|c
 SPLIT_LOCK = threading.Lock()
 
 
+def _forget_splits(job_id: str) -> None:
+    for part in ("drums", "vocals"):
+        SPLITS.pop((job_id, part), None)
+
+
 def _sub_info(d: Path, part: str) -> list:
     return [x for x in analysis.sub_stem_entries(d / "stems") if x["parent"] == part]
 
@@ -644,7 +635,7 @@ def _split_state(job_id: str, d: Path, part: str) -> dict:
             method = "band" if part == "drums" else "approx"
         return {"status": "done", "progress": 1.0, "stage": "Done", "method": method, "parts": parts,
                 "warnings": (st or {}).get("warnings", [])}
-    return dict(st) if st else {"status": "idle"}
+    return dict(st) if st and st["status"] != "done" else {"status": "idle"}     # "done" without files: stale
 
 
 def _run_split(job_id: str, d: Path, part: str, method: str) -> None:
@@ -815,26 +806,36 @@ def _export_ctx(d: Path, transpose: int, start_downbeat: bool, quantize: str, qu
             "quant": quantize, "strength": quant_strength / 100.0, "settings": settings}
 
 
+EXPORT_FORMATS = ("wav", "flac", "mp3")
+
+
 def _export_stem_file(d: Path, sid: str, fmt: str, n: int, work: Path, offset_s: float = 0.0) -> Path:
     """Source wav for a stem, transposed if requested (drums and drum parts are never pitch-shifted; stereo-coherent
-    shift, level matched), moved so the first downbeat is at 0 if requested, encoded to mp3 if requested."""
+    shift, level matched), moved so the first downbeat is at 0 if requested, as FLAC / MP3 if requested. Always in the
+    job's own bit depth and channel count; without a transpose the samples are copied untouched."""
     src = _stem_path(d, sid)
     if not src.exists():
         raise HTTPException(404, f"Stem {sid} not ready")
     wav = src
     shift = bool(n and sid != "drums" and separation.SUB_PARENT.get(sid) != "drums")
-    if shift or offset_s:
+    if shift:
         import soundfile as sf
         y, sr = sf.read(str(src), dtype="float32", always_2d=True)
-        if shift:
-            y = pitch.pitch_shift_stereo(y, sr, n)
+        y = pitch.pitch_shift_stereo(y, sr, n)
         if offset_s:
             y = _shift_start(y, sr, offset_s)
         wav = work / f"{sid}_t.wav"
-        sf.write(str(wav), y, sr, subtype="PCM_24")
+        audiofmt.write_wav(wav, y.T, audiofmt.job_format(d))
+    elif offset_s:
+        wav = work / f"{sid}_t.wav"
+        audiofmt.copy_audio(src, wav, offset_s)
     if fmt == "mp3":
         out = work / f"{sid}.mp3"
         media.encode_mp3(wav, out)
+        return out
+    if fmt == "flac":
+        out = work / f"{sid}.flac"
+        audiofmt.copy_audio(wav, out)
         return out
     return wav
 
@@ -874,8 +875,8 @@ def export(job_id: str, stems: str = "", fmt: str = "wav", midi: int = 1, report
     job = _load_job(job_id)
     if not job.get("stems_ready"):
         raise HTTPException(409, "Stems are not ready yet")
-    if fmt not in ("wav", "mp3"):
-        raise HTTPException(400, "fmt must be wav or mp3")
+    if fmt not in EXPORT_FORMATS:
+        raise HTTPException(400, "fmt must be wav, flac or mp3")
     if not -12 <= transpose <= 12:
         raise HTTPException(400, "transpose must be between -12 and 12 semitones")
     ids = [x for x in stems.split(",") if x] or _default_export_ids(d)
@@ -1058,8 +1059,8 @@ def export_to_folder(job_id: str, req: FolderExport):
     job = _load_job(job_id)
     if not job.get("stems_ready"):
         raise HTTPException(409, "Stems are not ready yet")
-    if req.fmt not in ("wav", "mp3"):
-        raise HTTPException(400, "fmt must be wav or mp3")
+    if req.fmt not in EXPORT_FORMATS:
+        raise HTTPException(400, "fmt must be wav, flac or mp3")
     if not -12 <= req.transpose <= 12:
         raise HTTPException(400, "transpose must be between -12 and 12 semitones")
     ids = req.stems or _default_export_ids(d)

@@ -7,16 +7,17 @@ from __future__ import annotations
 
 import importlib
 import multiprocessing as mp
+import os
 import shutil
 import sys
 import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Optional
 
 from .fsutil import read_json, write_json
-from . import eta, media, perf
+from . import eta, perf
 
 OOM_MSG = "Ran out of memory — try Fast mode and close other apps, then press Retry."
 CRASH_MSG = "The analysis process stopped unexpectedly (most likely out of memory). Try Fast mode and close other apps, then press Retry."
@@ -85,6 +86,9 @@ def _child_main(kind: str, payload: dict, send, stop, hook: Optional[str]) -> No
                 send.send((tag, state))
             except (OSError, BrokenPipeError):       # the server is gone: nothing left to do
                 stop.set()
+        if tag == "end" and state.get("status") == "cancelled":
+            sys.stdout.flush()
+            os._exit(0)                              # leave now: chunks still being computed would delay the cancel by seconds
 
     try:
         if hook:                                     # "module:function" - used by the tests to stub models / simulate crashes
@@ -96,27 +100,8 @@ def _child_main(kind: str, payload: dict, send, stop, hook: Optional[str]) -> No
         post("end", {"status": "error", "stage": "Failed", "error": OOM_MSG if is_oom(e) else f"{type(e).__name__}: {e}"})
 
 
-def make_previews(d: Path, ids: List[str]) -> None:
-    """Compressed playback copies of the stems (previews/NN_id.mp3). Failures are not fatal: the player uses the WAV."""
-    from . import separation
-
-    def one(sid: str):
-        src = separation.stem_path(d, sid)
-        dst = separation.preview_path(d, sid)
-        if src.exists() and not dst.exists():
-            try:
-                media.encode_preview(src, dst)
-            except Exception:
-                traceback.print_exc()
-    if perf.low_memory():
-        for sid in ids:
-            one(sid)
-    else:
-        perf.pmap(one, list(ids))
-
-
 def run_job(payload: dict, post, stop) -> None:
-    from . import analysis, separation
+    from . import analysis, audiofmt, separation
     job, d = dict(payload["job"]), Path(payload["dir"])
     job.setdefault("started", time.time())
     job["warnings"] = list(job.get("warnings") or [])
@@ -174,33 +159,32 @@ def run_job(payload: dict, post, stop) -> None:
         job["duration"] = y.shape[1] / separation.SR
         head = threading.Thread(target=first_look, args=(y,), daemon=True)
         head.start()
+        fmt = job["audio_format"] = audiofmt.detect(Path(job["input"]), y)
+        rows_by, mono = {}, {}
+
+        def on_stem(sid: str, data, level: float) -> None:
+            """Row for the UI + the mono 22.05 kHz copy every analysis shares, straight from memory."""
+            rows_by[sid] = analysis.stem_row(sid, data, level)
+            mono[sid] = analysis.mark22(analysis._mono22(data))
+
         levels, used, _ = separation.separate(Path(job["input"]), d / "stems", job["engine"],
-                                              lambda p, s: progress(0.7 * p, s), warn, job.get("quality", "fast"), y=y)
+                                              lambda p, s: progress(0.7 * p, s), warn, job.get("quality", "fast"), y=y,
+                                              fmt=fmt, on_stem=on_stem)
         job["engine_used"] = used
         job["device"] = separation.LAST_DEVICE if used == "demucs" else "cpu"
         job["vocal_model"] = separation.LAST_INFO.get("vocal_model")
+        job["model"] = separation.LAST_INFO.get("model")
         head.join()
         if not mix22:
             mix22.append(analysis.mark22(analysis._mono22(y)))
         del y
         perf.free_memory()
 
-        # one stem in memory at a time: row for the UI + the mono 22.05 kHz copy that every analysis shares
-        import soundfile as sf
-        progress(0.68, "Writing stems")
-        rows, mono = [], {}
-        for sid, _ in separation.STEMS:
-            data, _sr = sf.read(str(d / "stems" / separation.STEM_FILES[sid]), dtype="float32", always_2d=True)
-            rows.append(analysis.stem_row(sid, data.T, levels[sid]))
-            mono[sid] = analysis.mark22(analysis._mono22(data.T))
-            del data
-        info = analysis.finish_rows(rows, job["duration"], d / "stems")
+        info = analysis.finish_rows([rows_by[sid] for sid, _ in separation.STEMS], job["duration"], d / "stems")
+        info["audio_format"] = fmt
         write_json(d / "stems.json", info)
         job["stems_ready"] = True                    # playable / downloadable from here on
         progress(0.7, "Stems ready - analyzing")
-        ids = [r["id"] for r in info["stems"]]
-        previews = threading.Thread(target=make_previews, args=(d, ids), daemon=True)
-        previews.start()
 
         def on_info(kv: dict) -> None:
             with state_lock:
@@ -211,15 +195,13 @@ def run_job(payload: dict, post, stop) -> None:
                              job["name"], on_info, base=info,
                              transcriber="auto" if job.get("quality") == "high" else "cqt",
                              deadline=job["started"] + analysis.TIME_BUDGET_S, early=early)
-        progress(0.99, "Preview audio")
-        previews.join()
         secs = eta.finish(job)
-        peaks["analyze"] = peaks["previews"] = perf.peak_rss_mb()
+        peaks["analyze"] = perf.peak_rss_mb()
         try:
             write_json(d / "speed.json", {"total_s": round(time.time() - job["started"], 1),
                                           "stage_secs": {k: round(v, 2) for k, v in secs.items()}, "peak_rss_mb": peaks,
                                           "low_memory": perf.low_memory(), "threads": perf.physical_cores(),
-                                          "device": job["device"], "quality": job.get("quality")})
+                                          "device": job["device"], "quality": job.get("quality"), "model": job.get("model")})
         except Exception:
             traceback.print_exc()
         job.update(status="done", stage="Done", progress=1.0)
@@ -233,7 +215,8 @@ def run_job(payload: dict, post, stop) -> None:
 
 def run_split(payload: dict, post, stop) -> None:
     """On demand only: drum parts (band split, or the DrumSep model) / lead + backing vocals."""
-    from . import analysis, separation
+    import numpy as np
+    from . import analysis, audiofmt, separation
     d, part, method = Path(payload["dir"]), payload["part"], payload.get("method") or "band"
     st = {"progress": 0.0, "stage": "Starting", "warnings": []}
 
@@ -249,6 +232,8 @@ def run_split(payload: dict, post, stop) -> None:
     try:
         import soundfile as sf
         y, _ = sf.read(str(separation.stem_path(d, part)), dtype="float32", always_2d=True)
+        if y.shape[1] == 1:                          # a mono job: the splitters work on two channels
+            y = np.repeat(y, 2, axis=1)
         progress(0.02, "Splitting " + part)
         if part == "drums":
             parts, used = separation.drum_parts(y.T, method, "demucs", progress, warn)
@@ -256,11 +241,10 @@ def run_split(payload: dict, post, stop) -> None:
             parts, used = separation.vocal_parts(y.T, progress, warn)
         vd = d / "stems" / part
         shutil.rmtree(vd, ignore_errors=True)
-        separation.write_substems(parts, vd)
+        separation.write_substems(parts, vd, audiofmt.job_format(d))
+        for sid in parts:                                       # an MP3 download of an earlier split would be stale
+            (d / "cache" / f"{sid}.mp3").unlink(missing_ok=True)
         write_json(vd / "meta.json", {"method": used})
-        for sid in parts:                                       # stale previews of an earlier split, then fresh ones
-            separation.preview_path(d, sid).unlink(missing_ok=True)
-        make_previews(d, list(parts))
         info = read_json(d / "stems.json")
         info["sub_stems"] = [x for x in info.get("sub_stems", []) if x.get("parent") != part] + \
             [x for x in analysis.sub_stem_entries(d / "stems") if x["parent"] == part]

@@ -11,6 +11,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import librosa
+from scipy import fft as sp_fft
 import scipy.ndimage as ndi
 import soundfile as sf
 import mido
@@ -1108,12 +1109,16 @@ SUB_HEAVY_SHARE = 0.80
 
 
 def sub_share(y: np.ndarray, sr: int = 44100) -> float:
-    """Share (0..1) of a stem's energy below SUB_HEAVY_HZ."""
+    """Share (0..1) of a stem's energy below SUB_HEAVY_HZ. In blocks: one FFT of a whole song took seconds per stem."""
     m = y.astype(np.float32).mean(axis=0)
-    spec = np.abs(np.fft.rfft(m)) ** 2
-    f = np.fft.rfftfreq(len(m), 1.0 / sr)
-    tot = float(spec.sum())
-    return float(spec[f < SUB_HEAVY_HZ].sum() / tot) if tot > 0 else 0.0
+    n = min(len(m), 1 << 18)
+    f = np.fft.rfftfreq(n, 1.0 / sr)
+    low = tot = 0.0
+    for i in range(0, len(m), n):
+        spec = np.abs(sp_fft.rfft(m[i:i + n], n)) ** 2
+        tot += float(spec.sum(dtype=np.float64))
+        low += float(spec[f < SUB_HEAVY_HZ].sum(dtype=np.float64))
+    return low / tot if tot > 0 else 0.0
 
 
 def sub_stem_entries(stem_dir: Optional[Path], sub_levels: Optional[dict] = None) -> list:

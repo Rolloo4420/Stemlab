@@ -1,5 +1,5 @@
 """Per-stage time estimates. Every stage has a speed (processing seconds per second of audio). Defaults are calibrated on a
-typical Windows laptop CPU (measured: Demucs 1.3x, AI drum parts 9x); the real speeds are measured
+4-core CPU (measured: SCNet 0.15x, AI drum parts 9x); the real speeds are measured
 on every job, persisted per machine (speed.json) and used from then on. While a job runs, stages that finished slower or faster
 than predicted scale the stages still to come."""
 from __future__ import annotations
@@ -8,14 +8,14 @@ import re
 import time
 from typing import Dict, List, Optional
 
-# seconds of work per second of audio, on CPU
-DEFAULT_CPU = {"load": 0.03, "demucs": 1.3, "demucs_ft": 3.9, "roformer": 4.0, "quick": 0.25, "dsp": 0.2,
-               "write": 0.06, "drumsep": 9.0, "previews": 0.04, "analyze": 0.3}
+# seconds of work per second of audio, on CPU (first guesses for an Apple M1 / recent laptop; every job measures its own)
+DEFAULT_CPU = {"load": 0.01, "sep": 0.18, "sep_high": 1.1, "roformer": 4.0, "quick": 0.15, "dsp": 0.08,
+               "write": 0.02, "drumsep": 9.0, "analyze": 0.05}
 DEVICE_MULT = {"cuda": 0.2, "mps": 0.45}
-DEVICE_STAGES = ("demucs", "demucs_ft", "roformer", "drumsep")      # stages that use the GPU when there is one
-LABELS = {"load": "Loading", "demucs": "Separating", "demucs_ft": "Separating (high quality)", "roformer": "Vocal model",
+DEVICE_STAGES = ("sep", "sep_high", "roformer", "drumsep")      # stages that use the GPU when there is one
+LABELS = {"load": "Loading", "sep": "Separating", "sep_high": "Separating (high quality)", "roformer": "Vocal model",
           "quick": "Quick separation", "dsp": "Splitting pads / chords / melody", "write": "Writing stems", "drumsep": "AI drum parts",
-          "previews": "Preview audio", "analyze": "Analysis"}
+          "analyze": "Analysis"}
 
 
 def stage_key_of(text: str) -> str:
@@ -25,18 +25,14 @@ def stage_key_of(text: str) -> str:
         return "drumsep"
     if "roformer" in t:
         return "roformer"
-    if "htdemucs_ft" in t:
-        return "demucs_ft"
-    if "demucs" in t:
-        return "demucs"
+    if t.startswith("separating"):
+        return "sep_high" if "large" in t else "sep"
     if t.startswith("quick separation"):
         return "quick"
     if "pads / chords / melody" in t or "pads / melody" in t:
         return "dsp"
     if t.startswith("writing stems"):
         return "write"
-    if "preview" in t:
-        return "previews"
     if t.startswith("loading") or t == "queued":
         return "load"
     return "analyze"
@@ -47,36 +43,28 @@ def plan(job: dict) -> List[str]:
     if job.get("engine") == "quick":
         p = ["load", "quick", "dsp"]
     else:
-        p = ["load", "demucs"]
-        if job.get("quality") == "high":
-            p.append("demucs_ft")
+        p = ["load", "sep_high" if job.get("quality") in ("high", "best") else "sep"]
         if job.get("quality") == "best":
             p.append("roformer")
         p.append("dsp")
     p.append("write")
-    return p + ["previews", "analyze"]
+    return p + ["analyze"]
 
 
 def speed_key(stage: str, device: str) -> str:
-    return f"stage:{stage}:{device}" if stage in DEVICE_STAGES else f"stage:{stage}"
+    return f"v14:{stage}:{device}" if stage in DEVICE_STAGES else f"v14:{stage}"     # v1.3 speeds no longer apply
 
 
 def default_speed(stage: str, device: str, job: Optional[dict] = None) -> float:
-    s = DEFAULT_CPU[stage]
+    s = DEFAULT_CPU.get(stage, 0.05)
     if stage in DEVICE_STAGES and device != "cpu":
         s *= DEVICE_MULT.get(device, 1.0)
-    if stage == "demucs" and job and job.get("quality") == "high":
-        s *= 2.0                                                      # shifts=2
     return s
 
 
 def stage_speed(stage: str, device: str, speeds: Dict[str, float], job: Optional[dict] = None) -> float:
     m = speeds.get(speed_key(stage, device))
-    if m and not (stage == "demucs" and job and job.get("quality") == "high"):
-        return float(m)
-    if m:                                                             # measured at standard shifts: high quality doubles it
-        return float(m) * 2.0
-    return default_speed(stage, device, job)
+    return float(m) if m else default_speed(stage, device, job)
 
 
 def plan_seconds(job: dict, device: str, speeds: Dict[str, float]) -> Dict[str, float]:

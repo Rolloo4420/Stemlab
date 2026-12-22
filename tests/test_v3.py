@@ -137,7 +137,7 @@ def test_server_features(tmp):
     check(opened == [folder] and out["revealed"], "export-to-folder reveals the folder")
     import soundfile as sf
     info = sf.info(str(folder / f"01 Drums - My_ Track - {bpm}bpm - {key}.wav"))
-    check(info.subtype == "PCM_24" and abs(info.frames - mix.shape[1]) <= 2, f"exported WAV is 24-bit and full length ({info.frames} frames)")
+    check(info.subtype == "PCM_16" and abs(info.frames - mix.shape[1]) <= 2, f"exported WAV has the upload's 16 bits and full length ({info.frames} frames)")
     out2 = server.export_to_folder(jid, server.FolderExport(stems=["bass"], midi=False, report=False, transpose=3, reveal=False))
     k3 = server._short_key(rep["key"], 3)
     check(any(f"{bpm}bpm - {k3}.wav" in n for n in out2["files"]) and k3 != key, f"transposed export renames the key ({key} -> {k3})")

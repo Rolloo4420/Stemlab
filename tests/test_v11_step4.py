@@ -48,38 +48,38 @@ def test_eta(server, separation):
     f0 = server.speed_factor(job)
     check(f0 > 0 and abs(server.estimate_total(job) - job["duration"] * f0) < 1e-6, f"no history: default factor {f0:.2f} s/s -> estimate {server.estimate_total(job):.0f} s for 3.5 min")
     if dev == "cpu":
-        check(abs(eta.default_speed("demucs", "cpu") - 1.3) < 1e-6 and abs(eta.default_speed("drumsep", "cpu") - 9.0) < 1e-6, "defaults: Demucs 1.3x, DrumSep 9x")
+        check(eta.default_speed("sep", "cpu") < 0.3 and abs(eta.default_speed("drumsep", "cpu") - 9.0) < 1e-6 and server.estimate_total(job) < 120, "defaults: a 3.5 min song in Fast is estimated under 2 minutes, DrumSep 9x")
     band = job
     check("drumsep" not in eta.plan(dict(job, drum_parts="auto")), "drum parts are never part of the main job")
     hi = dict(job, quality="high")
     check(server.speed_factor(hi) > 2 * server.speed_factor(band) * 0.9, "High quality default is several times slower than Fast")
-    check(server.speed_factor(dict(job, engine="quick")) < server.speed_factor(band) - 1.0, "Quick engine default is faster than Demucs")
+    check(server.speed_factor(dict(job, engine="quick")) < server.speed_factor(band), "Quick engine default is faster than the AI engine")
     # measured per-stage speeds are persisted and used for the next estimate
     done = dict(job, engine_used="demucs", device=dev, drum_method="model", drum_parts="auto")
-    server.record_stage_speeds(done, {"demucs": 420.0, "dsp": 100.0, "drumsep": 1000.0, "analyze": 200.0})
+    server.record_stage_speeds(done, {"sep": 420.0, "dsp": 100.0, "drumsep": 1000.0, "analyze": 200.0})
     sp = json.loads(server.SPEED_FILE.read_text())
-    check(abs(sp[eta.speed_key("demucs", dev)] - 2.0) < 1e-3 and abs(sp["stage:dsp"] - 100 / 210) < 1e-3, "measured stage speeds are persisted to disk (speed.json)")
-    server.record_stage_speeds(done, {"demucs": 210.0})
-    check(abs(json.loads(server.SPEED_FILE.read_text())[eta.speed_key("demucs", dev)] - 1.5) < 1e-3, "a second run is averaged in (moving average)")
-    server.record_stage_speeds(dict(done, engine_used="quick"), {"demucs": 5.0})
-    server.record_stage_speeds(dict(done, duration=2.0), {"demucs": 5.0})
+    check(abs(sp[eta.speed_key("sep", dev)] - 2.0) < 1e-3 and abs(sp[eta.speed_key("dsp", dev)] - 100 / 210) < 1e-3, "measured stage speeds are persisted to disk (speed.json)")
+    server.record_stage_speeds(done, {"sep": 210.0})
+    check(abs(json.loads(server.SPEED_FILE.read_text())[eta.speed_key("sep", dev)] - 1.5) < 1e-3, "a second run is averaged in (moving average)")
+    server.record_stage_speeds(dict(done, engine_used="quick"), {"sep": 5.0})
+    server.record_stage_speeds(dict(done, duration=2.0), {"sep": 5.0})
     server.record_stage_speeds(dict(done, drum_method="band"), {"drumsep": 1.0})
     sp = json.loads(server.SPEED_FILE.read_text())
-    check(abs(sp[eta.speed_key("demucs", dev)] - 1.5) < 1e-3 and abs(sp[eta.speed_key("drumsep", dev)] - 1000 / 210) < 1e-3,
+    check(abs(sp[eta.speed_key("sep", dev)] - 1.5) < 1e-3 and abs(sp[eta.speed_key("drumsep", dev)] - 1000 / 210) < 1e-3,
           "runs that fell back to another engine / method, or very short clips, are not recorded")
     # live refinement: Demucs finished 2x slower than predicted -> the remaining stages are scaled up
     server.SPEED_FILE.unlink(missing_ok=True)
     now = time.time()
     pred = eta.plan_seconds(job, dev, {})
-    run = dict(job, status="running", started=now - 2 * pred["demucs"], stage="Writing stems", cur_stage="write", cur_t0=now,
-               stage_secs={"load": pred["load"], "demucs": 2 * pred["demucs"], "dsp": pred["dsp"]})
+    run = dict(job, status="running", started=now - 2 * pred["sep"], stage="Writing stems", cur_stage="write", cur_t0=now,
+               stage_secs={"load": pred["load"], "sep": 2 * pred["sep"], "dsp": pred["dsp"]})
     rem = eta.remaining(run, dev, {}, now)
-    base_left = pred["write"] + pred["previews"] + pred["analyze"]
-    check(1.5 * base_left < rem < 2.5 * base_left, f"after a slow Demucs stage the ETA of the remaining stages grows ({rem:.0f} s vs {base_left:.0f} s)")
-    mid = dict(run, stage="Separating (htdemucs) 50%", cur_stage="demucs", cur_t0=now - 100, stage_secs={"load": pred["load"]})
+    base_left = pred["write"] + pred["analyze"]
+    check(1.5 * base_left < rem < 2.5 * base_left, f"after a slow separation stage the ETA of the remaining stages grows ({rem:.0f} s vs {base_left:.0f} s)")
+    mid = dict(run, stage="Separating (SCNet) 50%", cur_stage="sep", cur_t0=now - 0.5 * pred["sep"], stage_secs={"load": pred["load"]})
     check(0 < eta.remaining(mid, dev, {}, now) < eta.total(job, dev, {}) * 1.2, "inside a stage, its own percent refines the ETA")
     check(server.eta_seconds(dict(run, status="done")) is None, "no ETA for finished jobs")
-    for txt, k in [("Separating (htdemucs_6s) 40%", "demucs"), ("Separating (htdemucs_ft) 40%", "demucs_ft"), ("Vocals (RoFormer): 3%", "roformer"),
+    for txt, k in [("Separating (SCNet) 40%", "sep"), ("Separating (SCNet large) 40%", "sep_high"), ("Separating: loading SCNet", "sep"), ("Separating (htdemucs) 5%", "sep"), ("Vocals (RoFormer): 3%", "roformer"),
                    ("Drum parts (DrumSep): separating", "drumsep"), ("Splitting pads / chords / melody", "dsp"), ("Writing stems", "write"), ("Tempo", "analyze")]:
         check(eta.stage_key_of(txt) == k, f"stage of '{txt}' is {k}")
     server.SPEED_FILE.unlink(missing_ok=True)
@@ -89,7 +89,7 @@ def test_cancelled_not_swallowed(separation, tmp):
     wav = tmp / "c.wav"
     from synth import make_track
     make_track(wav, dur=3.0)
-    orig = separation.separate_demucs
+    orig = separation.separate_ai
 
     def boom(y, progress, quality="fast", warn=None):
         progress(0.1, "x")
@@ -100,7 +100,7 @@ def test_cancelled_not_swallowed(separation, tmp):
         calls.append(p)
         if len(calls) > 3:
             raise separation.Cancelled()
-    separation.separate_demucs = boom
+    separation.separate_ai = boom
     try:
         try:
             separation.separate(wav, tmp / "cs", "demucs", prog, lambda m: None)
@@ -109,7 +109,7 @@ def test_cancelled_not_swallowed(separation, tmp):
             ok = True
         check(ok, "Cancelled passes through separate() instead of being treated as an engine failure (no silent fallback to Quick)")
     finally:
-        separation.separate_demucs = orig
+        separation.separate_ai = orig
 
 
 # ------------------------------------------------------------------------------------------------ API: cancel, original, als
@@ -171,7 +171,7 @@ def test_api(server, separation, tmp):
         check(requests.post(f"{base}/api/jobs/{a}/cancel").status_code == 409, "cancelling a job that is not running is a 409")
         check(requests.delete(f"{base}/api/jobs/{a}").status_code == 200 and requests.delete(f"{base}/api/jobs/{b}").status_code == 200, "cancelled jobs can be deleted")
         sp = json.loads(server.SPEED_FILE.read_text()) if server.SPEED_FILE.exists() else {}
-        check("stage:quick" in sp, f"the finished job recorded its speed ({sp})")
+        check("v14:quick" in sp, f"the finished job recorded its speed ({sp})")
         # original
         r = requests.get(f"{base}/api/jobs/{c}/original.wav")
         info = sf.info(io.BytesIO(r.content))

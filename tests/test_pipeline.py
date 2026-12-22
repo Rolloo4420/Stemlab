@@ -33,8 +33,8 @@ def verify_report(rep, stem_dir, midi_dir, n_samples):
         check(p.exists(), f"stem file {p.name} exists")
         if p.exists():
             info = sf.info(str(p))
-            check(info.subtype == "PCM_24" and info.channels == 2 and info.samplerate == 44100 and abs(info.frames - n_samples) <= 2,
-                  f"{p.name}: 24-bit stereo 44.1k, length {info.frames}")
+            check(info.subtype == "PCM_16" and info.channels == 2 and info.samplerate == 44100 and abs(info.frames - n_samples) <= 2,
+                  f"{p.name}: 16-bit like the upload, stereo 44.1k, length {info.frames}")
     bpm = rep["tempo"]["bpm"]
     ok = any(abs(bpm * m - 120) <= 2 for m in (1, 0.5, 2))
     check(ok, f"BPM {bpm} within 2 of 120 (or half/double)")
@@ -98,18 +98,18 @@ def test_direct(tmp):
 def test_demucs_fallback(tmp):
     """Whatever is installed, a failing Demucs engine must fall back to quick with a warning (Demucs is forced to fail)."""
     wav = tmp / "t.wav"
-    orig = separation.separate_demucs
+    orig = separation.separate_ai
 
     def broken(*a, **kw):
         raise separation.DemucsUnavailable("forced failure for this test")
-    separation.separate_demucs = broken
+    separation.separate_ai = broken
     try:
         for q in ("standard", "high"):
             warns = []
             _, used, _ = separation.separate(wav, tmp / f"stems_fb_{q}", "demucs", lambda p, s: None, warns.append, q)
             check(used == "quick" and warns, f"demucs ({q}) failure falls back to quick with warning: {warns[:1]}")
     finally:
-        separation.separate_demucs = orig
+        separation.separate_ai = orig
 
 
 def test_kick_tuning_and_formats(tmp):

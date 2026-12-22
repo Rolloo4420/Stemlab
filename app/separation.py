@@ -1,12 +1,13 @@
 """StemLab separation: always the same 8 stems (drums, bass, mid bass, pad, chords, melody, vocals, sfx).
 
-Engine A: Demucs (Fast: htdemucs, High: htdemucs_6s) + DSP derivation of the other stems.
+Engine A: SCNet (Fast: small, High: large; htdemucs if it cannot be loaded) + DSP derivation of the other stems.
 Engine B ("quick"): DSP only (HPSS + centre-channel), lower quality.
 """
 from __future__ import annotations
 
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -15,7 +16,7 @@ import soundfile as sf
 import librosa
 import scipy.ndimage as ndi
 
-from . import perf
+from . import audiofmt, perf
 
 SR = 44100
 N_FFT = 4096
@@ -44,6 +45,8 @@ LEGACY_STEMS = [("guitar", "Guitar"), ("piano", "Piano")]
 
 BLOCK_S = (60.0, 20.0)        # DSP block length (normal, low-memory): the STFT work arrays never cover more than this + context
 CONTEXT_S = 4.0               # context on both sides of a block (longer than every smoothing / median kernel used)
+LOW_MEM_BLOCKS = 2            # DSP blocks processed at once
+MAX_BLOCKS = 4
 CHUNK_OVER_S = 8 * 60.0       # low-memory mode: tracks longer than this go through Demucs in chunks
 CHUNK_S = 60.0
 CHUNK_XFADE_S = 2.0
@@ -98,26 +101,26 @@ def rms_db(y: np.ndarray) -> float:
     return float(20 * np.log10(np.sqrt(tot / max(1, y.size) + 1e-20) + 1e-12))
 
 
-def write_stems(stems: Dict[str, np.ndarray], out_dir: Path) -> Dict[str, float]:
-    """Write 24-bit WAVs; returns RMS dBFS per stem. Common gain applied (in place) only if clipping."""
+def write_stems(stems: Dict[str, np.ndarray], out_dir: Path, fmt: Optional[dict] = None,
+                on_stem: Optional[Callable] = None) -> Dict[str, float]:
+    """Write the stem WAVs in the job's format; returns RMS dBFS per stem. One common gain (never per stem) only if any
+    stem would clip. `on_stem(sid, audio_as_written, level)` sees each stem, so nothing has to be read back from disk."""
     out_dir.mkdir(parents=True, exist_ok=True)
     peak = max(_peak(s) for s in stems.values())
-    g = 0.98 / peak if peak > 0.98 else 1.0
-    done = set()
+    g = np.float32(0.98 / peak if peak > 0.98 else 1.0)
 
     def one(item):
         sid, y = item
+        y = audiofmt.shape_for(y, fmt)
         if g != 1.0:
-            if y.flags.writeable and id(y) not in done:
-                done.add(id(y))
-                y *= np.float32(g)
-            else:
-                y = y * np.float32(g)
-        sf.write(str(out_dir / STEM_FILES[sid]), y.T, SR, subtype="PCM_24")
-        return sid, rms_db(y)
-    if perf.low_memory():
-        return dict(one(it) for it in stems.items())
-    return dict(perf.pmap(one, list(stems.items())))      # libsndfile releases the GIL: stems are written in parallel
+            y = y * g
+        audiofmt.write_wav(out_dir / STEM_FILES[sid], y, fmt)
+        level = rms_db(y)
+        if on_stem:
+            on_stem(sid, y, level)
+        return sid, level
+    with ThreadPoolExecutor(max_workers=2 if perf.low_memory() else perf.physical_cores()) as ex:
+        return dict(ex.map(one, list(stems.items())))      # libsndfile releases the GIL: stems are written in parallel
 
 
 def blockwise(fn: Callable, arrays: list, progress: Optional[Progress] = None, label: str = "") -> Dict[str, np.ndarray]:
@@ -130,16 +133,27 @@ def blockwise(fn: Callable, arrays: list, progress: Optional[Progress] = None, l
         return fn(*arrays)
     out: Dict[str, np.ndarray] = {}
     starts = list(range(0, n, block))
-    for i, a in enumerate(starts):
+    lock = threading.Lock()
+
+    def one(a):
         s, e, end = max(0, a - ctx), min(n, a + block + ctx), min(n, a + block)
         res = fn(*[None if x is None else x[:, s:e] for x in arrays])
-        for k, v in res.items():
-            if k not in out:
-                out[k] = np.zeros((2, n), np.float32)
-            out[k][:, a:end] = v[:, a - s:end - s]
-        del res
-        if progress:
-            progress((i + 1) / len(starts), label)
+        with lock:
+            for k, v in res.items():
+                if k not in out:
+                    out[k] = np.zeros((2, n), np.float32)
+                out[k][:, a:end] = v[:, a - s:end - s]
+
+    # blocks are independent: several at once (bit-identical to one after the other, ~2.5x faster)
+    ex = ThreadPoolExecutor(max_workers=min(perf.physical_cores(), LOW_MEM_BLOCKS if perf.low_memory() else MAX_BLOCKS),
+                            thread_name_prefix="stemlab-block")
+    try:
+        for i, f in enumerate(as_completed([ex.submit(one, a) for a in starts])):
+            f.result()
+            if progress:
+                progress((i + 1) / len(starts), label)
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
     return out
 
 
@@ -156,12 +170,6 @@ def stem_path(job_dir: Path, sid: str) -> Path:
     except Exception:
         pass
     return job_dir / "stems" / STEM_FILES.get(sid, f"{sid}.wav")
-
-
-def preview_path(job_dir: Path, sid: str) -> Path:
-    if sid in SUB_PARENT:
-        return job_dir / "previews" / f"{SUB_PARENT[sid]}_{sid}.mp3"
-    return job_dir / "previews" / (stem_path(job_dir, sid).stem + ".mp3")
 
 
 # ---- STFT helpers ------------------------------------------------------
@@ -361,26 +369,24 @@ _demucs_lock = threading.Lock()
 
 
 def demucs_available() -> bool:
+    """Is the AI engine usable (SCNet and htdemucs both need torch)? The name is part of the API."""
     try:
         import torch  # noqa: F401
-        import demucs.pretrained  # noqa: F401
-        import demucs.apply  # noqa: F401
         return True
     except Exception:
         return False
 
 
-# Fast (default): 4-stem htdemucs, one pass, overlap 0.1. High (opt-in, several times slower): htdemucs_6s twice + htdemucs_ft.
+# Fast (default): SCNet small. High (opt-in, several times slower): SCNet large. htdemucs is the fallback for both.
 # "best" (RoFormer vocals) is only reachable through the API; "standard" is the old name of Fast.
-QUALITY = {"fast": {"model": "htdemucs", "shifts": 1, "ft": False, "overlap": 0.1},
-           "high": {"model": "htdemucs_6s", "shifts": 2, "ft": True, "overlap": 0.25},
-           "best": {"model": "htdemucs_6s", "shifts": 1, "ft": False, "roformer": True, "overlap": 0.1}}
+QUALITY = {"fast": {"scnet": "small", "model": "htdemucs", "shifts": 1, "overlap": 0.1},
+           "high": {"scnet": "large", "model": "htdemucs", "shifts": 1, "overlap": 0.25},
+           "best": {"scnet": "large", "model": "htdemucs", "shifts": 1, "overlap": 0.25, "roformer": True}}
 QUALITY["standard"] = QUALITY["fast"]
-FT_STEMS = ("drums", "bass", "vocals")          # taken from htdemucs_ft in High quality
 
 
 LAST_DEVICE = "cpu"          # device the last Demucs run actually used (shown in the UI)
-LAST_INFO: Dict[str, Optional[str]] = {"drum_method": "band", "vocal_model": None}   # what the last separate() really used
+LAST_INFO: Dict[str, Optional[str]] = {"drum_method": "band", "vocal_model": None, "model": None}   # what the last separate() really used
 
 
 DEVICE_LABELS = {"cuda": "GPU (CUDA)", "mps": "Apple Silicon GPU (MPS)", "cpu": "CPU"}
@@ -420,7 +426,7 @@ def cuda_skipped_reason() -> Optional[str]:
         import torch
         if torch.cuda.is_available() and pick_device() != "cuda":
             free, tot = torch.cuda.mem_get_info()
-            return f"{torch.cuda.get_device_name(0)} has only {free // 2 ** 20} MB free (Demucs needs ~{MIN_CUDA_FREE_MB} MB); using the CPU."
+            return f"{torch.cuda.get_device_name(0)} has only {free // 2 ** 20} MB free (the AI model needs ~{MIN_CUDA_FREE_MB} MB); using the CPU."
     except Exception:
         pass
     return None
@@ -516,64 +522,92 @@ def _demucs_run(model_name: str, wav, shifts: int, progress: Progress, lo: float
     return res
 
 
-def separate_demucs(y: np.ndarray, progress: Progress, quality: str = "fast",
-                    warn: Optional[Callable[[str], None]] = None) -> Dict[str, np.ndarray]:
-    """Fast: htdemucs, shifts=1.  High: htdemucs_6s shifts=2, then htdemucs_ft replaces drums/bass/vocals
-    (and the harmonic 'music' becomes mix - drums - bass - vocals so nothing is counted twice)."""
-    try:
-        import torch
-    except Exception as e:  # pragma: no cover
-        raise DemucsUnavailable(f"Demucs/torch not importable: {e}")
-    cfg = QUALITY.get(quality, QUALITY["fast"])
-    torch.set_num_threads(perf.physical_cores())      # logical (SMT) threads oversubscribe the cores: measured 1.5x slower
-    skip = cuda_skipped_reason()
-    if skip and warn:
-        warn("GPU not used: " + skip)
+def _is_oom(e: BaseException) -> bool:
+    return any(x in str(e).lower() for x in ("not enough memory", "can't allocate", "out of memory"))
 
+
+def _scnet_run(size: str, y: np.ndarray, progress: Progress, lo: float, hi: float,
+               warn: Optional[Callable[[str], None]] = None) -> Dict[str, np.ndarray]:
+    """SCNet on the GPU when there is one (any failure falls back to the CPU), else on the CPU."""
+    from . import scnet
+    global LAST_DEVICE
+    progress(lo, f"Separating: loading {scnet.MODELS[size]['label']}")
+    model = scnet.load(size, lambda s: progress(lo, "Separating: " + s))
+    dev = pick_device()
+    if dev != "cpu":
+        try:
+            res = scnet.separate(y, size, progress, lo, hi, dev, model)
+            LAST_DEVICE = dev
+            return res
+        except Exception as e:
+            if warn:
+                warn(f"{DEVICE_LABELS[dev]} failed ({type(e).__name__}: {str(e)[:120]}); continuing on CPU (slower).")
+            perf.free_memory()
+    try:
+        res = scnet.separate(y, size, progress, lo, hi, "cpu", model)
+    except RuntimeError as e:
+        if _is_oom(e):
+            raise MemoryError(str(e)[:200])
+        raise
+    LAST_DEVICE = "cpu"
+    return res
+
+
+def _htdemucs(y: np.ndarray, progress: Progress, cfg: dict, lo: float, hi: float,
+              warn: Optional[Callable[[str], None]]) -> Dict[str, np.ndarray]:
+    import torch
+    torch.set_num_threads(perf.physical_cores())      # logical (SMT) threads oversubscribe the cores: measured 1.5x slower
     ref = torch.from_numpy(y).mean(0)
     mu, sd = float(ref.mean()), float(ref.std()) + 1e-8
     del ref
     wav = (torch.from_numpy(y) - mu) / sd
-    hi6 = 0.40 if cfg["ft"] else (0.30 if cfg.get("roformer") else 0.65)
+    src = _demucs_run(cfg["model"], wav, cfg["shifts"], progress, lo, hi, warn, cfg["overlap"])
+    for v in src.values():                  # in place: no second copy of the sources
+        v *= np.float32(sd)
+        v += np.float32(mu)
+    return src
 
-    def denorm(src):
-        for v in src.values():                  # in place: no second copy of the sources
-            v *= np.float32(sd)
-            v += np.float32(mu)
-        return src
-    src = denorm(_demucs_run(cfg["model"], wav, cfg["shifts"], progress, 0.02, hi6, warn, cfg["overlap"]))
-    drums, bass, vocals = src["drums"], src["bass"], src["vocals"]
-    music = src["other"]
-    for k in ("guitar", "piano"):                # not stems of their own: part of the pool Pad / Chords / Melody come from
-        if k in src:
-            music += src[k]
+
+def separate_ai(y: np.ndarray, progress: Progress, quality: str = "fast",
+                warn: Optional[Callable[[str], None]] = None) -> Dict[str, np.ndarray]:
+    """SCNet (Fast: small, High: large), htdemucs if SCNet cannot be loaded or fails; then the DSP stems."""
+    try:
+        import torch  # noqa: F401
+    except Exception as e:  # pragma: no cover
+        raise DemucsUnavailable(f"torch not importable: {e}")
+    cfg = QUALITY.get(quality, QUALITY["fast"])
+    skip = cuda_skipped_reason()
+    if skip and warn:
+        warn("GPU not used: " + skip)
+    hi = 0.40 if cfg.get("roformer") else 0.65
+    try:
+        src = _scnet_run(cfg["scnet"], y, progress, 0.02, hi, warn)
+        LAST_INFO["model"] = "scnet-" + cfg["scnet"]
+    except MemoryError:
+        raise
+    except Exception as e:
+        if warn:
+            warn(f"The SCNet model is unavailable ({str(e)[:220]}); htdemucs was used instead (slower).")
+        perf.free_memory()
+        src = _htdemucs(y, progress, cfg, 0.02, hi, warn)
+        LAST_INFO["model"] = cfg["model"]
+    drums, bass, vocals, music = src["drums"], src["bass"], src["vocals"], src["other"]
     del src
-    if cfg["ft"]:
-        try:
-            ft = denorm(_demucs_run("htdemucs_ft", wav, 1, progress, hi6, 0.65, warn, cfg["overlap"]))
-            drums, bass, vocals = ft["drums"], ft["bass"], ft["vocals"]
-            music = (y - drums - bass - vocals).astype(np.float32)
-        except MemoryError:
-            raise
-        except Exception as e:
-            if warn:
-                warn(f"High quality: htdemucs_ft unavailable ({e}); drums/bass/vocals come from htdemucs_6s instead.")
+    perf.free_memory()
     if cfg.get("roformer"):
         try:
             from . import neural
-            vocals = neural.vocals(y, progress, hi6, 0.65)
+            vocals = neural.vocals(y, progress, hi, 0.65)
             music = (y - drums - bass - vocals).astype(np.float32)
             LAST_INFO["vocal_model"] = neural.MODEL_INFO[neural.VOCAL_MODEL]["label"]
         except Exception as e:
             if warn:
-                warn(f"Best quality: the RoFormer vocal model is unavailable ({str(e)[:220]}); vocals come from htdemucs_6s instead "
-                     "(same as Fast quality).")
-    del wav
+                warn(f"Best quality: the RoFormer vocal model is unavailable ({str(e)[:220]}); vocals come from the main model instead.")
     perf.free_memory()
     return derive_stems(drums, bass, music, vocals, lambda p, s: progress(0.65 + 0.3 * p, s))
 
 
-# ---- drum sub-stems (band + transient masks) ------------------------------------
+# ---- drum sub-stems (frequency bands) ------------------------------------
 SUB_STEMS = [("kick", "Kick"), ("snare", "Snare / clap"), ("hats", "Hats / perc"), ("toms", "Toms"),
              ("cymbals", "Cymbals (ride + crash)")]
 BAND_SUB_IDS = ("kick", "snare", "hats")            # what the band split produces; the DrumSep model adds toms + cymbals
@@ -586,21 +620,15 @@ def drum_substems(drums: np.ndarray) -> Dict[str, np.ndarray]:
 
 
 def _drum_block(drums: np.ndarray) -> Dict[str, np.ndarray]:
-    """kick = low band, snare = mid band (transient-gated), hats/perc = high band. Complementary soft crossovers;
-    the mid/high bands are multiplied by the percussive (HPSS) mask so sustained residue stays out of them."""
+    """kick = low band, snare = mid band, hats/perc = high band: complementary soft crossovers, nothing gated or removed,
+    so kick + snare + hats is the drums stem (hats is what the other two leave)."""
     n = drums.shape[1]
     S = _stft(drums)
-    mag = _mono_mag(S)
-    _, mP = _hpss_masks(mag, 2.0)
     hp_k = _hp_mask(KICK_MAX_HZ)
     hp_h = _hp_mask(HATS_MIN_HZ)
-    low = 1.0 - hp_k
-    mid = hp_k * (1.0 - hp_h)
-    high = hp_h
-    kick_S = S * low
-    snare_S = S * mid * mP
-    hats_S = S * high * mP
-    return {"kick": _istft(kick_S, n), "snare": _istft(snare_S, n), "hats": _istft(hats_S, n)}
+    kick = _istft(S * (1.0 - hp_k), n)
+    snare = _istft(S * (hp_k * (1.0 - hp_h)), n)
+    return {"kick": kick, "snare": snare, "hats": (drums - kick - snare).astype(np.float32)}
 
 
 VOCAL_SUBS = [("lead", "Lead vocal"), ("backing", "Backing vocals")]
@@ -641,14 +669,19 @@ def vocal_parts(vocals: np.ndarray, progress: Progress, warn: Callable[[str], No
         return vocal_parts_approx(vocals), "approx"
 
 
-def write_substems(subs: Dict[str, np.ndarray], out_dir: Path) -> Dict[str, float]:
+def write_substems(subs: Dict[str, np.ndarray], out_dir: Path, fmt: Optional[dict] = None) -> Dict[str, float]:
+    """Parts keep their balance: one common gain for all of them, and only if one would clip."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    peak = max(_peak(y) for y in subs.values())
+    g = np.float32(0.98 / peak if peak > 0.98 else 1.0)
+
     def one(item):
         sid, y = item
-        pk = float(np.abs(y).max())
-        yy = y * (0.98 / pk) if pk > 0.98 else y
-        sf.write(str(out_dir / f"{sid}.wav"), yy.T, SR, subtype="PCM_24")
-        return sid, float(20 * np.log10(np.sqrt(np.mean(yy.astype(np.float64) ** 2) + 1e-20) + 1e-12))
+        y = audiofmt.shape_for(y, fmt)
+        if g != 1.0:
+            y = y * g
+        audiofmt.write_wav(out_dir / f"{sid}.wav", y, fmt)
+        return sid, rms_db(y)
     return dict(perf.pmap(one, list(subs.items())))
 
 
@@ -672,7 +705,8 @@ def drum_parts(drums: np.ndarray, mode: str, engine: str, progress: Progress,
 
 
 def separate(path: Path, out_dir: Path, engine: str, progress: Progress,
-             warn: Callable[[str], None], quality: str = "fast", y: Optional[np.ndarray] = None
+             warn: Callable[[str], None], quality: str = "fast", y: Optional[np.ndarray] = None,
+             fmt: Optional[dict] = None, on_stem: Optional[Callable] = None
              ) -> Tuple[Dict[str, float], str, Optional[np.ndarray]]:
     """The main job: the 8 stems. (Drum parts and lead / backing vocals are made on demand only.)
     Returns (rms levels dB, engine actually used, mix array)."""
@@ -685,21 +719,23 @@ def separate(path: Path, out_dir: Path, engine: str, progress: Progress,
     used = engine
     stems = None
     LAST_DEVICE = "cpu"
-    LAST_INFO.update({"drum_method": "band", "vocal_model": None})
+    LAST_INFO.update({"drum_method": "band", "vocal_model": None, "model": None})
+    if fmt is None:
+        fmt = audiofmt.detect(path, y)
     if engine == "demucs":
         try:
-            stems = separate_demucs(y, progress, quality, warn)
+            stems = separate_ai(y, progress, quality, warn)
         except MemoryError:
             raise
         except Exception as e:
-            warn(f"Demucs engine failed, fell back to Quick (DSP) engine, lower quality. Reason: {e}")
+            warn(f"The AI engine failed, fell back to Quick (DSP) engine, lower quality. Reason: {e}")
             used = "quick"
     if stems is None:
         perf.free_memory()
         stems = separate_quick(y, progress)
         used = "quick"
     progress(0.95, "Writing stems")
-    levels = write_stems(stems, out_dir)
+    levels = write_stems(stems, out_dir, fmt, on_stem)
     del stems
     perf.free_memory()
     return levels, used, y
