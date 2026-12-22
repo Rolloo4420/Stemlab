@@ -36,9 +36,7 @@ def verify_report(rep, stem_dir, midi_dir, n_samples):
             check(info.subtype == "PCM_16" and info.channels == 2 and info.samplerate == 44100 and abs(info.frames - n_samples) <= 2,
                   f"{p.name}: 16-bit like the upload, stereo 44.1k, length {info.frames}")
     bpm = rep["tempo"]["bpm"]
-    ok = any(abs(bpm * m - 120) <= 2 for m in (1, 0.5, 2))
-    check(ok, f"BPM {bpm} within 2 of 120 (or half/double)")
-    check(abs(bpm - 120) <= 2, f"BPM {bpm} is directly ~120 (strict)")
+    check(abs(bpm - 120) <= 2, f"BPM {bpm} within 2 of 120")
     key = rep["key"]["name"]
     if key == "A minor":
         check(True, f"key == A minor ({rep['key']['camelot']}, conf {rep['key']['confidence']})")

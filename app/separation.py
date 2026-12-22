@@ -325,11 +325,12 @@ def _derive_block(bass: Optional[np.ndarray], music: np.ndarray) -> Dict[str, np
         bass_S = _stft(bass) + sub_S
         midbass_S = mid_S
 
-    del M, harm, up_S, res_S, moved_S
+    del M, harm, up_S, res_S, moved_S, mag, mag_p, floor, tm, cm, mH, mP, pad_mask
+    specs = {"bass": bass_S, "midbass": midbass_S, "pad": pad_S, "chords": chords_S, "melody": mel_S, "sfx": sfx_S}
+    del bass_S, midbass_S, mid_S, sub_S, pad_S, chords_S, mel_S, sfx_S
     out = {}
-    for name, S_ in (("bass", bass_S), ("midbass", midbass_S), ("pad", pad_S), ("chords", chords_S),
-                     ("melody", mel_S), ("sfx", sfx_S)):
-        out[name] = _istft(S_, n)
+    for name in list(specs):
+        out[name] = _istft(specs.pop(name), n)          # each spectrogram is freed as soon as it is audio again
     return out
 
 

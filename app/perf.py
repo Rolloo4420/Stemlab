@@ -75,20 +75,25 @@ def pmap(fn: Callable, items: Iterable) -> List:
     return list(pool().map(fn, items))
 
 
+def _median_rows(x: np.ndarray, k: int, mode: str) -> np.ndarray:
+    """median_filter(x, (1, k), mode), about 10x faster: the rows, each padded as `mode` would pad it, are laid end to
+    end and filtered as ONE 1-D signal, for which scipy has an O(log k) running median (in 2-D it re-sorts k values per
+    point). The padding keeps every window inside its own row, so the result is bit-identical."""
+    h = k // 2
+    p = np.pad(x, ((0, 0), (h, k - 1 - h)), mode={"reflect": "symmetric", "nearest": "edge"}[mode])
+    return ndi.median_filter(p.ravel(), size=k).reshape(p.shape)[:, h:h + x.shape[1]].copy()
+
+
 def pmedian(x: np.ndarray, size: tuple, mode: str = "reflect") -> np.ndarray:
-    """Exactly scipy.ndimage.median_filter(x, size, mode) for a kernel that is 1 along one axis, computed in threads over
-    slabs of that axis (rows are independent). ~cores x faster; bit-identical result."""
-    ax = 0 if size[0] == 1 else 1
+    """Exactly scipy.ndimage.median_filter(x, size, mode) for a 2-D array and a kernel that is 1 along one axis
+    (mode "reflect" or "nearest"), computed in threads over slabs of rows. Bit-identical result."""
+    if size[0] != 1:                                                  # filter along the columns: work on the transpose
+        return pmedian(np.ascontiguousarray(x.T), (1, size[0]), mode).T
     n = physical_cores()
-    if n == 1 or x.shape[ax] < 64:
-        return ndi.median_filter(x, size=size, mode=mode)
-    parts = np.array_split(np.arange(x.shape[ax]), n * 2)
-
-    def run(ix):
-        sl = x[ix[0]:ix[-1] + 1] if ax == 0 else x[:, ix[0]:ix[-1] + 1]
-        return ndi.median_filter(sl, size=size, mode=mode)
-
-    return np.concatenate(pmap(run, parts), axis=ax)
+    if n == 1 or x.shape[0] < 64:
+        return _median_rows(x, size[1], mode)
+    return np.concatenate(pmap(lambda ix: _median_rows(x[ix[0]:ix[-1] + 1], size[1], mode),
+                               np.array_split(np.arange(x.shape[0]), n * 2)), axis=0)
 
 
 # ---- memory -----------------------------------------------------------------------------------------------------------

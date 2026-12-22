@@ -89,6 +89,53 @@ def refine_bpm(oenv: np.ndarray, bpm: float) -> float:
     return best
 
 
+TEMPO_RELATIVES = (1.0, 2 / 3, 1.5, 0.5, 2.0, 0.75, 4 / 3)
+TEMPO_SUPPORT = ((1, 1.0), (2, 1.0), (4, 2.0), (8, 1.0))   # (beats, weight): the bar counts most
+TEMPO_PRIOR_BPM, TEMPO_PRIOR_OCTAVES = 115.0, 1.2
+TEMPO_KEEP = 1.2            # another candidate must score this much better than the first reading to replace it
+
+
+def choose_tempo(oenv: np.ndarray, beat_bpm: float) -> float:
+    """Pick between the beat tracker, the tempogram peak and their 2:3, 3:2, 3:4, 4:3 and octave relatives.
+
+    The highest autocorrelation peak alone is not the tempo: off-beat hats make 1.5 beats look as periodic as one beat
+    (120 BPM then reads as 80). Each candidate is scored by how well the onsets repeat after 1, 2, 4 and 8 of its beats,
+    with a mild preference for tempos around 115."""
+    base = fold_bpm(beat_bpm)
+    n = len(oenv)
+    x = np.asarray(oenv, dtype=float) - float(np.mean(oenv))
+    f = np.fft.rfft(x, 2 * n)
+    ac = np.fft.irfft(f * np.conj(f))[:n] / np.arange(n, 0, -1)          # unbiased: long lags are not penalised
+    if ac[0] <= 0:
+        return base
+    ac = ac / ac[0]
+    tg = librosa.feature.tempogram(onset_envelope=oenv, sr=ASR, hop_length=AHOP).mean(axis=1)
+    bpms = librosa.tempo_frequencies(len(tg), sr=ASR, hop_length=AHOP)
+    valid = (bpms >= 70) & (bpms <= 180)
+    peak = float(bpms[valid][np.argmax(tg[valid])])
+    # the first reading: the beat tracker, unless the tempogram peak is no octave of it
+    first = base if any(abs(base * m - peak) / peak <= 0.03 for m in (0.5, 1, 2)) else peak
+    cands = [first]
+    for c0 in (base, peak):
+        for m in TEMPO_RELATIVES:
+            c = c0 * m
+            if 70 <= c <= 180 and not any(abs(c / d - 1) < 0.03 for d in cands):
+                cands.append(c)
+
+    def score(c: float) -> float:
+        total = 0.0
+        for beats, weight in TEMPO_SUPPORT:
+            lag = 60.0 / c * ASR / AHOP * beats
+            lo, hi = int(lag * 0.97), int(np.ceil(lag * 1.03)) + 1
+            if hi < n:
+                total += weight * max(0.0, float(ac[lo:hi].max()))
+        return total * float(np.exp(-0.5 * (np.log2(c / TEMPO_PRIOR_BPM) / TEMPO_PRIOR_OCTAVES) ** 2))
+
+    scores = [score(c) for c in cands]
+    best = int(np.argmax(scores))
+    return cands[best] if scores[best] > TEMPO_KEEP * scores[0] else first
+
+
 def grid_phase(oenv: np.ndarray, bpm: float) -> float:
     """Phase (seconds, 0..period) of the beat grid that best lines up with the onset envelope."""
     fps = ASR / AHOP
@@ -189,19 +236,7 @@ def analyze_tempo(drums: np.ndarray, mix: np.ndarray, rms_drums_db: float) -> di
     oenv = librosa.onset.onset_strength(y=y, sr=ASR, hop_length=AHOP)
     tempo, beats = librosa.beat.beat_track(onset_envelope=oenv, sr=ASR, hop_length=AHOP, start_bpm=120)
     bpm = float(np.atleast_1d(tempo)[0])
-    # tempogram cross-check: global tempo from autocorrelation tempogram
-    try:
-        tg = librosa.feature.tempogram(onset_envelope=oenv, sr=ASR, hop_length=AHOP)
-        ac = tg.mean(axis=1)
-        bpms = librosa.tempo_frequencies(tg.shape[0], sr=ASR, hop_length=AHOP)
-        valid = (bpms >= 70) & (bpms <= 180)
-        cand = float(bpms[valid][np.argmax(ac[valid])])
-        if abs(fold_bpm(bpm) - cand) / cand > 0.03 and abs(fold_bpm(bpm) * 2 - cand) / cand > 0.03 \
-                and abs(fold_bpm(bpm) / 2 - cand) / cand > 0.03:
-            bpm = cand
-    except Exception:
-        pass
-    bpm = fold_bpm(bpm)
+    bpm = choose_tempo(oenv, bpm)
     bpm = refine_bpm(oenv, bpm)
     period = 60.0 / bpm
     t0 = grid_phase(oenv, bpm)                     # coarse (23 ms frames, biased by the analysis window)

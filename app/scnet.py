@@ -295,10 +295,16 @@ def chunk_window(start: int, length: int, n: int, fade: int = FADE) -> np.ndarra
 
 
 def workers_for(size: str) -> int:
-    """CPU chunks processed at once. Small: one per physical core (3 at most on 8 GB). Large:
+    """CPU chunks processed at once. Small: one per physical core (3 at most on 8 GB; 3 on 2-core CPUs with
+    hyper-threading). Large:
     one at a time on all cores (4 x 1 thread was no faster and needed 4 GB)."""
     cap = LOW_MEM_WORKERS if perf.low_memory() else MAX_WORKERS
-    return 1 if size == "large" else max(1, min(perf.physical_cores(), cap))
+    if size == "large":
+        return 1
+    cores = perf.physical_cores()
+    if cores == 2 and (os.cpu_count() or 2) >= 4 and not os.environ.get("STEMLAB_THREADS"):
+        cores = 3            # 2 cores / 4 hyper-threads: a third one-thread chunk uses some of the idle hyper-threads
+    return max(1, min(cores, cap))
 
 
 def separate(y: np.ndarray, size: str, progress: Callable[[float, str], None], lo: float = 0.0, hi: float = 1.0,

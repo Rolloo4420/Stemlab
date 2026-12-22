@@ -153,6 +153,7 @@ def run(engine, report_path, addons: bool = False, minutes: float = 0.0) -> int:
             notes = {s["id"]: len(s.get("events") or []) for s in j["report"]["stems"]}
             midi = sorted(p.name for p in (server.WORKSPACE / jid / "midi").glob("*.mid"))
             assert midi, "no MIDI written"
+            assert abs(j["bpm"] - 120) <= 2, f"tempo: {j['bpm']} BPM for the 120 BPM test song"
             state["job"] = jid
             sp = json.loads((server.WORKSPACE / jid / "speed.json").read_text())
             return {"device": j["device"], "bpm": j["bpm"], "key": j["key"], "midi": midi, "notes": sum(notes.values()),
@@ -225,6 +226,7 @@ def run(engine, report_path, addons: bool = False, minutes: float = 0.0) -> int:
                 j = c.wait(jid, 3600)
                 assert j["status"] == "done", j.get("error")
                 sp = json.loads((server.WORKSPACE / jid / "speed.json").read_text())
+                assert abs(j["bpm"] - 120) <= 2, f"tempo: {j['bpm']} BPM for the 120 BPM test song"
                 return {"minutes": minutes, "wall_seconds": round(time.time() - t0, 1), "stages": sp["stage_secs"],
                         "worker_peak_mb": max(sp["peak_rss_mb"].values()), "warnings": j["warnings"]}
             check(f"{minutes:g} minute track, Fast mode", long_track)
