@@ -9,6 +9,18 @@ please check the upstream projects for the full texts.
 | **SCNet** model code (condensed), © 2024 starrytong and © 2024 Roman Solovyev (ZFTurbo) | MIT | `app/scnet.py` (notice in the file) |
 | **Basic Pitch** ONNX model (`nmp.onnx`) © Spotify AB | Apache-2.0 | `app/models/basic_pitch/` (with `LICENSE-Apache-2.0.txt` and `NOTICE.txt`) |
 
+## Also inside the desktop installers
+The installers redistribute the packages in the table below, the Python runtime (PSF licence), the SCNet small weights
+(`scnet_checkpoint_musdb18.ckpt`, see the model table), and:
+
+| Component | Licence | Notes |
+|---|---|---|
+| **FFmpeg** (Mac: conda-forge LGPL build) | LGPL-2.1+ | a separate program the app runs; source at https://ffmpeg.org, build recipe at https://github.com/conda-forge/ffmpeg-feedstock |
+| **FFmpeg** (Windows: the build shipped with imageio-ffmpeg) | GPL | a separate program the app runs; source and build details at https://github.com/imageio/imageio-binaries and https://ffmpeg.org |
+| **pywebview** | BSD-3-Clause | the app window |
+| **PyInstaller** bootloader | GPL-2.0 with an exception that allows distributing built apps | starts the app |
+| **WebView2** bootstrapper (Windows installer) | Microsoft | runs only if WebView2 is missing |
+
 ## Python packages installed by `setup.bat` / `setup.command` (not redistributed here)
 | Package | Licence | Used for |
 |---|---|---|
@@ -34,7 +46,7 @@ please check the upstream projects for the full texts.
 | `vocals_mel_band_roformer.ckpt` (~913 MB) | Kimberley Jensen (Mel-Band RoFormer, after Wang et al.) | see the model's release page | same GitHub hosts as above |
 
 The user's own audio is processed on their own computer and is never uploaded anywhere. The only network traffic is these
-one-time model downloads.
+one-time model downloads (and, on a Windows computer that lacks it, Microsoft's WebView2 installer).
 
 ## Design
 The look of the app is original. Any third-party design reference material is deliberately **not** distributed with this repository.

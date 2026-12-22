@@ -8,24 +8,23 @@ StemLab splits every track into the same **8 stems**: **Drums, Bass, Mid bass, P
 
 Fast mode aims to finish the whole job in **3 minutes or less** for a 5-minute track. That target has not yet been measured on an Apple M1.
 
-## Download
-Download **[StemLab-v1.3-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.3-windows.zip)** or **[StemLab-v1.3-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.3-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
-Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
+## Download (version 1.5, a normal app)
+* **[StemLab for Windows](https://github.com/Rolloo4420/Stemlab/releases/latest/download/StemLab-Windows-Setup.exe)** (Windows 10/11, 64-bit)
+* **[StemLab for Mac](https://github.com/Rolloo4420/Stemlab/releases/latest/download/StemLab-Mac.dmg)** (Apple Silicon, macOS 11.3 or newer)
 
-## Requirements
-- Windows 10/11 (x64) or macOS 11 or newer (Apple Silicon or Intel; Apple Silicon on macOS 12+ is best)
-- **Python 3.10–3.14** from [python.org](https://www.python.org/downloads/) (Windows: tick "Add python.exe to PATH"; Mac: after installing, run "Install Certificates.command" from Applications > Python 3.x). **Python 3.12 works everywhere; on a Mac choose it unless you know better** (see the Mac table below).
-- About **3 GB** of free disk space (Python packages + AI models) and an internet connection for the first install
-- A song to try. Fast mode (default) aims for 3 minutes or less for a 5-minute track; High is several times slower. The app shows a time estimate that learns your machine.
+Download, install, double-click the icon. StemLab opens in its own window: no Python, Terminal or browser needed, and the Fast AI model is included. Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
-## Quick start
-**Windows:** unzip → double-click `setup.bat` (once, several minutes) → double-click `StemLab.bat`. Keep the black window open.
+**First time only** (the app is not code-signed, which costs money):
+* Windows: "Windows protected your PC" → **More info** → **Run anyway**.
+* Mac: open the disk image, drag StemLab to Applications, then **right-click StemLab → Open → Open**.
 
-**Mac:** unzip → right-click `setup.command` → **Open** (once) → double-click `StemLab.command`. Keep the Terminal window open.
+Saved jobs and models are in `%LOCALAPPDATA%\StemLab` (Windows) or `~/Library/Application Support/StemLab` (Mac); exports go to `Music/StemLab`.
 
-The app opens at <http://127.0.0.1:8765>. Drop in a song and press **Split & analyze**.
+## Run from source (browser version)
+Intel Macs and developers: use the v1.4 zips ([Windows](docs/downloads/StemLab-v1.4-windows.zip), [Mac](docs/downloads/StemLab-v1.4-mac.zip)) with their `setup` files, or `pip install -r requirements.txt` then `python -m uvicorn app.server:app --port 8765` and open <http://127.0.0.1:8765>. The sections below about installing with Python apply to this route only.
 
-Run from source instead: `python3.13 -m venv .venv`, activate it, `pip install -r requirements.txt`, then `python -m uvicorn app.server:app --port 8765`.
+## Building the desktop app
+`.github/workflows/desktop.yml` builds both installers, installs them and tests the installed app on every push to `desktop-app`; a tag `v*` publishes them as a release. The pieces are in `desktop.py`, `app/selftest.py` and `packaging/`.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source components and model download sources.
 
