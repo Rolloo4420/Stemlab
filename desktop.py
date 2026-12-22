@@ -232,6 +232,16 @@ def show_running_instance() -> None:
         traceback.print_exc()
 
 
+def window_size(webview) -> tuple:
+    """1280 x 860, smaller on a small or scaled-up laptop screen (room is left for the taskbar / menu bar and Dock)."""
+    try:
+        screen = webview.screens[0]
+        return max(800, min(1280, screen.width - 40)), max(520, min(860, screen.height - 110))
+    except Exception:
+        traceback.print_exc()
+        return 1100, 700
+
+
 def run_window(test_dir=None, test_download: bool = False) -> int:
     lock = single_instance()
     if lock is None:
@@ -244,7 +254,8 @@ def run_window(test_dir=None, test_download: bool = False) -> int:
         return 1
     import webview
     webview.settings["ALLOW_DOWNLOADS"] = True                              # WAV / MIDI / zip links open a Save dialog
-    window = webview.create_window(APP, html=LOADING, width=1280, height=860, min_size=(900, 600),
+    width, height = window_size(webview)
+    window = webview.create_window(APP, html=LOADING, width=width, height=height, min_size=(min(900, width), min(560, height)),
                                    background_color="#0b0d14", text_select=True, zoomable=True)
     engine = Engine()
 
