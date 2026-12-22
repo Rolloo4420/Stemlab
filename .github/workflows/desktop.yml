@@ -1,0 +1,20 @@
+name: Desktop app
+on:
+  push:
+    branches: [desktop-app]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: python --version || python3 --version
+      - if: runner.os == 'Windows'
+        run: Get-Command iscc -ErrorAction SilentlyContinue; Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\*' | Select-Object name, pv
+      - if: runner.os == 'macOS'
+        run: sw_vers; uname -m; sysctl -n hw.memsize
