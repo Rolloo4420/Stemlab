@@ -4,6 +4,7 @@ name: Desktop app
 on:
   push:
     branches: [desktop-app]
+    paths-ignore: ['docs/**', '*.md', 'index.html', 'packaging/make_guide.py']
     tags: ['v*']
   workflow_dispatch:
 permissions:

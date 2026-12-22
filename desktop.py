@@ -256,7 +256,8 @@ def run_window(test_dir=None, test_download: bool = False) -> int:
     webview.settings["ALLOW_DOWNLOADS"] = True                              # WAV / MIDI / zip links open a Save dialog
     width, height = window_size(webview)
     window = webview.create_window(APP, html=LOADING, width=width, height=height, min_size=(min(900, width), min(560, height)),
-                                   background_color="#0b0d14", text_select=True, zoomable=True)
+                                   background_color="#0b0d14", text_select=True, zoomable=True,
+                                   maximized=width < 1280 or height < 860)          # small screen: use all of it
     engine = Engine()
 
     def focus() -> None:
