@@ -81,7 +81,9 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
     const stems = path.join(out, 'stems'); fs.mkdirSync(stems, { recursive: true });
     const save = async (act, file) => {
-      const [d] = await Promise.all([page.waitForEvent('download', { timeout: 45000 }), act()]);
+      const from = Date.now();
+      const [d] = await Promise.all([page.waitForEvent('download', { timeout: +(process.env.E2E_EXPORT_S || 45) * 1000 }), act()]);
+      if (!/\.wav$/.test(d.suggestedFilename())) console.log('export:', d.suggestedFilename(), ((Date.now() - from) / 1000).toFixed(0), 's, renderer now', mem.now, 'MB');
       const to = file || path.join(out, d.suggestedFilename()); await d.saveAs(to); return path.basename(to) + ' ' + fs.statSync(to).size;
     };
     for (const id of ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx']) {
@@ -105,7 +107,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
         const t = Date.now();
         await page.getByRole('button', { name: part }).click();
         await page.waitForSelector(`text=${part === 'Split drums' ? 'Split from the drums stem' : 'APPROXIMATE split'}`, { timeout: 120000 }).catch(() => problems.push(part + ': parts did not appear'));
-        console.log(part, ((Date.now() - t) / 1000).toFixed(1), 's');
+        console.log(part, ((Date.now() - t) / 1000).toFixed(1), 's, renderer now', mem.now, 'MB');
       }
       await page.screenshot({ path: path.join(out, 'splits.png'), fullPage: true });
     }

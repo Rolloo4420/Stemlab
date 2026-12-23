@@ -165,7 +165,7 @@
      the large model as the normal overlap), and the page says so, with the time it will take. The song is never cut. */
   const TIME_LIMIT = 180, FAST_FADE = Math.floor(CHUNK / 44);                  // 1.1 s -> 0.25 s
   const timeLimit = () => +new URLSearchParams(location.search).get('limit') || TIME_LIMIT;
-  const perAudioSecond = () => +(localStorage.getItem('stemlab.web.after') || 0.12);      // work left after the network
+  const perAudioSecond = () => +(localStorage.getItem('stemlab.web.after') || 0.1);      // work left after the network
   const clock = (s) => { const t = Math.round(s / 5) * 5; return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
   /* A long signal kept in pieces, so that the stretches already used can be given back one by one. */
   const PIECE = 10 * SR;
@@ -291,7 +291,7 @@
         const predict = () => {
           const now = (performance.now() - j.t0) / 1000;
           if (!mark) { if (done >= count) mark = { done, now }; return; }
-          if (done < mark.done + count) return;
+          if (done < mark.done + 2 * count) return;                     // two rounds: one is too noisy
           const each = (now - mark.now) / (done - mark.done);
           j.finishS = now + each * (total() - done) + perAudioSecond() * n / SR + 3;
           if (j.how.faster || j.finishS <= timeLimit() - 5 || total() - done < 2 * count) return;
@@ -300,8 +300,6 @@
           /* without shared memory each copy has one core: one more copy where cores are free (about 0.6 GB) */
           if (!only && !self.crossOriginIsolated && count < cores() && !(navigator.deviceMemory <= 4) && power() !== 'low') start(1);
           j.finishS = now + each * (total() - done) + perAudioSecond() * n / SR + 3;
-          const why = j.finishS > timeLimit() ? `This song needs about ${clock(j.finishS)} on this computer, more than ${clock(timeLimit())}` : `To finish this song within ${clock(timeLimit())}`;
-          j.pub.warnings = [...(j.pub.warnings || []), `${why}: the last part was separated with less overlap between chunks.`];
         };
         const start = (threads) => {
           const w = spawn((m) => {
@@ -415,6 +413,11 @@
         sep.sources = null;
       }
       const after = performance.now();
+      if (j.how.faster) {                                     // said once the network is done: the estimate is good by now
+        const total = (after - t0) / 1000 + perAudioSecond() * j.pub.duration;
+        const why = total > timeLimit() ? `This song needs about ${clock(total)} on this computer, more than ${clock(timeLimit())}` : `To finish this song within ${clock(timeLimit())}`;
+        j.pub.warnings = [...(j.pub.warnings || []), `${why}: the last part was separated with less overlap between chunks.`];
+      }
       const { pub, stems } = await call({ op: 'run', session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
         .catch((e) => { if (j.pub.status !== 'cancelled') killPython(e); throw e; });   // Python errors are caught inside: this is a crash
       lap('python_s');
@@ -506,7 +509,11 @@
     try {
       await hydrate(j);
       const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '' });
-      if (r.data) return blobReply(new Blob([r.data], { type: r.type }), r.filename);
+      if (r.data) {
+        const file = new Blob([r.data], { type: r.type });
+        release(r.data);                                              // an export can be hundreds of MB
+        return blobReply(file, r.filename);
+      }
       const body = JSON.parse(r.text);
       if (r.status < 400) {
         if (rest.startsWith('/split/')) body.warnings = [];          // the page's own note says which split this is
