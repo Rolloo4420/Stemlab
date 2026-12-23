@@ -85,7 +85,8 @@ function release(a) {
 let parts = null, lstm = null, header = null, needed = null;
 async function load(m) {
   importScripts(m.base + 'vendor/ort/ort.wasm.min.js', m.base + 'lstm.js');
-  ort.env.wasm.wasmPaths = m.base + 'vendor/ort/';
+  const ortDir = m.base + 'vendor/ort/';
+  ort.env.wasm.wasmPaths = m.threads > 1 ? { mjs: await selfContained(ortDir + 'ort-wasm-simd-threaded.mjs'), wasm: ortDir + 'ort-wasm-simd-threaded.wasm' } : ortDir;
   if (typeof Worker !== 'function') m.threads = 1;               // no workers inside workers (old Safari)
   ort.env.wasm.numThreads = m.threads;
   const size = new DataView(m.model).getUint32(0, true);
@@ -97,6 +98,7 @@ async function load(m) {
       { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false, extra: { session: { intra_op: { allow_spinning: '0' }, inter_op: { allow_spinning: '0' } } } }));
   }
   lstm = await createLstm(m.base, header.lstm, blob, m.threads);
+  release(new Uint8Array(m.model));                             // both have their own copies of the weights
   /* what is still needed after each step, so that everything else can be dropped at once */
   const steps = header.parts.flatMap((p, i) => (i < header.lstm.length ? [p.inputs, [header.lstm[i].x]] : [p.inputs]));
   needed = steps.map((_, i) => new Set(steps.slice(i + 1).flat().concat('y')));

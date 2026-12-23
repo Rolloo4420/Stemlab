@@ -122,34 +122,37 @@
     modelBytes = buf;
     return buf;
   }
-  /* Each copy of the model needs about 1.4 GB while it runs. Threads share one copy (needs the service worker's
-     headers); without them every core needs its own copy. */
+  /* Several chunks at once, each in its own copy of the model, beat more threads on one chunk. A copy takes about 0.6 GB
+     while it runs, so normally two. Threads inside a copy need the service worker's headers (shared memory). */
   const power = () => localStorage.getItem('stemlab.web.power') || 'normal';
+  const cores = () => navigator.hardwareConcurrency || 4;
   function plan() {
-    const q = new URLSearchParams(location.search), cores = navigator.hardwareConcurrency || 4, iso = self.crossOriginIsolated;
-    const mode = power();
+    const q = new URLSearchParams(location.search), n = cores(), iso = self.crossOriginIsolated, mode = power();
+    const small = navigator.deviceMemory && navigator.deviceMemory <= 4;      // only Chromium says
     let workers, threads;
-    if (iso) {
-      workers = mode === 'fast' && cores >= 8 ? 2 : 1;
-      threads = mode === 'low' ? Math.min(2, cores) : Math.max(1, Math.min(4, Math.floor(cores / workers)));
-    } else {
-      workers = mode === 'low' ? 1 : mode === 'fast' ? Math.min(4, cores) : Math.min(2, cores);
+    if (mode === 'low' || small) {
+      workers = 1;
+      threads = iso ? Math.min(2, n) : 1;
+    } else if (iso) {
+      workers = n < 4 ? 1 : mode === 'fast' && n >= 8 ? 4 : 2;
+      threads = n >= 8 ? (mode === 'fast' ? 2 : 3) : Math.min(2, n);
+    } else {                                                                  // one core per copy
+      workers = n < 4 ? 1 : mode === 'fast' && n >= 8 ? 4 : 2;
       threads = 1;
     }
     /* The DSP split runs beside the network unless the least memory is asked for. */
     const overlap = q.has('overlap') ? q.get('overlap') !== '0' : mode !== 'low';
     return { workers: +q.get('workers') || workers, threads: +q.get('threads') || threads, overlap };
   }
-  /* the chunking and crossfade of app/scnet.py */
-  function chunkStarts(n) {
-    if (n <= CHUNK) return [0];
-    const out = [];
-    for (let a = 0; a < n - CHUNK; a += CHUNK - FADE) out.push(a);
-    out.push(n - CHUNK);
-    return out;
+  /* The chunks and crossfade of app/scnet.py, one start at a time: `fade` can get shorter while the song runs. */
+  function nextStart(prev, n, fade) {
+    if (prev === null) return 0;
+    if (prev >= n - CHUNK) return null;
+    return Math.min(prev + CHUNK - fade, n - CHUNK);
   }
-  function chunkWindow(start, length, n) {
-    const w = new Float32Array(length).fill(1), f = Math.min(FADE, length);
+  const chunkCount = (n, fade) => (n <= CHUNK ? 1 : Math.ceil((n - CHUNK) / (CHUNK - fade)) + 1);
+  function chunkWindow(start, length, n, fade) {
+    const w = new Float32Array(length).fill(1), f = Math.min(fade, length);
     for (let i = 0; i < f; i++) {
       const r = Math.fround((i + 1) / (f + 1));
       if (start > 0) w[i] *= r;
@@ -157,6 +160,13 @@
     }
     return w;
   }
+  /* A result within TIME_LIMIT seconds where the computer can. After the first chunks the finish time is measured; a song
+     that would not make it gets the fastest settings for what is left (less overlap between chunks: measured as close to
+     the large model as the normal overlap), and the page says so, with the time it will take. The song is never cut. */
+  const TIME_LIMIT = 180, FAST_FADE = Math.floor(CHUNK / 44);                  // 1.1 s -> 0.25 s
+  const timeLimit = () => +new URLSearchParams(location.search).get('limit') || TIME_LIMIT;
+  const perAudioSecond = () => +(localStorage.getItem('stemlab.web.after') || 0.1);      // work left after the network
+  const clock = (s) => { const t = Math.round(s / 5) * 5; return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
   /* A long signal kept in pieces, so that the stretches already used can be given back one by one. */
   const PIECE = 10 * SR;
   function pieces(n) {
@@ -206,7 +216,7 @@
       },
     };
   }
-  async function separate(j, L, R, only) {
+  async function separate(j, L, R, only) {          // only: the second attempt, one copy on one core
     const n = L.length;
     let sum = 0, sq = 0, silent = true;
     for (let i = 0; i < n; i++) { const v = (L[i] + R[i]) / 2; sum += v; if (L[i] || R[i]) silent = false; }
@@ -217,17 +227,19 @@
     if (sd < 1e-7 || silent) return { sources: [whole(), whole(), whole(), whole()], split: false };
     /* drums and vocals are stems; bass and "other" are only needed until the DSP split has read them */
     const stems = { 0: whole(), 3: whole() }, rest = [1, 2].map(() => [pieces(n), pieces(n)]);
-    const starts = chunkStarts(n), length = Math.min(n, CHUNK), p = plan(), count = Math.min(only || p.workers, starts.length);
-    const weight = new Float32Array(n);
-    for (const a of starts) { const w = chunkWindow(a, length, n); for (let i = 0; i < length; i++) weight[a + i] += w[i]; }
+    const length = Math.min(n, CHUNK), p = plan(), count = Math.min(only || p.workers, chunkCount(n, FADE));
+    const starts = [], fades = [], weight = new Float32Array(n);
+    let fade = FADE;
     const bytes = await model((t) => stage(j, 0.01, 'Separating: ' + t));
     stage(j, 0.014, 'Separating: loading SCNet');
     const split = await dspSplit(j, n, rest, p.overlap);
-    const arrived = new Array(starts.length).fill(false);
+    const arrived = [];
     let prefix = 0, final = 0;          // chunks added in a row, and the samples that no later chunk will change
+    const upcoming = () => nextStart(starts.length ? starts[starts.length - 1] : null, n, fade);
     const advance = () => {
-      while (prefix < starts.length && arrived[prefix]) prefix++;
-      const upTo = prefix < starts.length ? starts[prefix] : n;
+      while (arrived[prefix]) prefix++;
+      const later = upcoming();                            // never earlier than with the normal overlap
+      const upTo = prefix < starts.length ? starts[prefix] : later === null ? n : Math.min(n - CHUNK, starts[prefix - 1] + CHUNK - FADE);
       if (upTo <= final) return;
       for (const s of Object.values(stems)) for (const ch of s) for (let i = final; i < upTo; i++) ch[i] /= weight[i];
       for (const s of rest) for (const track of s) track.divide(final, upTo, weight);
@@ -239,10 +251,13 @@
     try {
       await new Promise((resolve, reject) => {
         j.stopSep = () => reject(new Error('cancelled'));
-        let next = 0, done = 0;
+        let done = 0, mark = null;
+        const total = () => (starts.length ? starts.length + (upcoming() === null ? 0 : Math.ceil((n - CHUNK - starts[starts.length - 1]) / (CHUNK - fade))) : chunkCount(n, fade));
         const feed = (w) => {
-          if (next >= starts.length) return;
-          const id = next++, a = starts[id], x = new Float32Array(2 * CHUNK);
+          const a = upcoming();
+          if (a === null) return;
+          const id = starts.push(a) - 1, x = new Float32Array(2 * CHUNK);
+          fades[id] = fade;
           for (let i = 0; i < length; i++) { x[i] = (L[a + i] - mu) / sd; x[CHUNK + i] = (R[a + i] - mu) / sd; }
           w.postMessage({ op: 'chunk', id, x }, [x.buffer]);
         };
@@ -254,27 +269,48 @@
           return w;
         };
         const post = spawn((m) => {                     // inverse STFT and overlap-add
-          const a = starts[m.id], gain = chunkWindow(a, length, n).map((w) => w * sd);
+          const a = starts[m.id], window_ = chunkWindow(a, length, n, fades[m.id]);
+          for (let i = 0; i < length; i++) weight[a + i] += window_[i];
+          const gain = window_.map((w) => w * sd);
+          release(window_);
           for (let s = 0; s < SOURCES; s++) for (let c = 0; c < 2; c++) {
             const src = m.y.subarray((s * 2 + c) * CHUNK, (s * 2 + c) * CHUNK + length);
             if (stems[s]) { const dst = stems[s][c]; for (let i = 0; i < length; i++) dst[a + i] += src[i] * gain[i]; }
             else rest[s - 1][c].add(a, src, gain);
           }
-          release(m.y);
+          release(m.y); release(gain);
           arrived[m.id] = true;
           advance();
           done++;
-          const q = done / starts.length;
-          stage(j, 0.02 + 0.43 * q, `Separating (SCNet) ${Math.floor(100 * q)}%`);
-          if (done === starts.length) resolve();
+          if (done === starts.length && upcoming() === null) return resolve();
+          predict();
+          const q = done / total();
+          stage(j, Math.max(j.pub.progress, 0.02 + 0.43 * q), `Separating (SCNet) ${Math.floor(100 * q)}%` + (j.how.faster ? `. Faster settings are on to save time: about ${clock(j.finishS)} in total` : ''));
         });
-        for (let k = 0; k < count; k++) {
+        /* the measured pace, from the end of the first round of chunks */
+        const predict = () => {
+          const now = (performance.now() - j.t0) / 1000;
+          if (!mark) { if (done >= count) mark = { done, now }; return; }
+          if (done < mark.done + 2 * count) return;                     // two rounds: one is too noisy
+          const each = (now - mark.now) / (done - mark.done);
+          j.finishS = now + each * (total() - done) + perAudioSecond() * n / SR + 3;
+          if (j.how.faster || j.finishS <= timeLimit() - 5 || total() - done < 2 * count) return;
+          j.how.faster = true;
+          fade = FAST_FADE;
+          /* without shared memory each copy has one core: one more copy where cores are free (about 0.6 GB) */
+          if (!only && !self.crossOriginIsolated && count < cores() && !(navigator.deviceMemory <= 4) && power() !== 'low') start(1);
+          j.finishS = now + each * (total() - done) + perAudioSecond() * n / SR + 3;
+        };
+        const start = (threads) => {
           const w = spawn((m) => {
+            if (m.op === 'ready') Object.assign(j.how, { kernel: m.kernel, threads: Math.max(m.threads, j.how.threads || 0), workers: workers.length - 1 });
             if (m.op === 'raw') post.postMessage({ op: 'istft', id: m.id, raw: m.raw }, [m.raw.buffer]);
             feed(w);
           });
-          w.postMessage({ op: 'init', base: BASE, model: bytes, threads: p.threads });
-        }
+          w.postMessage({ op: 'init', base: BASE, model: bytes, threads });
+        };
+        j.how = { cores: cores() };
+        for (let k = 0; k < count; k++) start(only ? 1 : p.threads);
       });
     } finally { workers.forEach((w) => w.terminate()); j.stopSep = null; }
     stage(j, 0.45, 'Splitting pads / chords / melody');
@@ -284,9 +320,11 @@
   }
 
   /* ---------------- jobs */
-  const speed = () => +(localStorage.getItem('stemlab.web.speed') || 0.8);     // seconds of work per second of audio
+  /* seconds of work per second of audio: measured on the last song, before that a guess from the cores */
+  const speed = () => +(localStorage.getItem('stemlab.web.speed') || (cores() >= 8 ? 0.4 : cores() >= 4 ? 0.6 : 1.4));
   function eta(j) {
     if (!['queued', 'running'].includes(j.pub.status) || !j.pub.duration) return null;
+    if (j.finishS) return Math.max(1, Math.round(j.finishS - (performance.now() - j.t0) / 1000));
     const total = j.pub.duration * speed() + 4;
     return Math.max(1, Math.round(total * (1 - (j.pub.progress || 0))));
   }
@@ -342,6 +380,7 @@
     if (!j) return;
     active = j;
     const t0 = performance.now(), times = {};
+    j.t0 = t0; j.finishS = null; j.how = {};
     let mark = t0;
     const lap = (k) => { const t = performance.now(); times[k] = (t - mark) / 1000; mark = t; };
     try {
@@ -355,8 +394,9 @@
       lap('load_s');
       if (j.engine !== 'quick') {
         try { sep = await separate(j, mix.L, mix.R); }
-        catch (e) {                                   // several copies of the model may not fit: try once more with one
-          if (j.pub.status === 'cancelled' || !/memory|allocation|OOM/i.test(e.message)) throw e;
+        catch (e) {             // several copies may not fit, or a browser may refuse the threads: once more with neither
+          if (j.pub.status === 'cancelled' || /download|damaged/.test(e.message)) throw e;
+          console.warn('separation failed, trying again on one core: ' + e.message);
           sep = await separate(j, mix.L, mix.R, 1);
         }
       }
@@ -372,9 +412,16 @@
         for (const both of Object.values(sources)) transfer.push(both[0].buffer, both[1].buffer);
         sep.sources = null;
       }
-      const { pub, stems } = await call({ op: 'run', session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration }, transfer)
+      const after = performance.now();
+      if (j.how.faster) {                                     // said once the network is done: the estimate is good by now
+        const total = (after - t0) / 1000 + perAudioSecond() * j.pub.duration;
+        const why = total > timeLimit() ? `This song needs about ${clock(total)} on this computer, more than ${clock(timeLimit())}` : `To finish this song within ${clock(timeLimit())}`;
+        j.pub.warnings = [...(j.pub.warnings || []), `${why}: the last part was separated with less overlap between chunks.`];
+      }
+      const { pub, stems } = await call({ op: 'run', session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
         .catch((e) => { if (j.pub.status !== 'cancelled') killPython(e); throw e; });   // Python errors are caught inside: this is a crash
       lap('python_s');
+      if (pub.status === 'done' && j.engine !== 'quick' && pub.duration > 60) localStorage.setItem('stemlab.web.after', ((performance.now() - after) / 1000 / pub.duration).toFixed(3));
       if (pub.status === 'done') {
         stage(j, 0.99, 'Finishing');
         for (const [name, blob] of Object.entries(stems)) j.stems.set(name, blob);
@@ -385,7 +432,7 @@
       pub.has_original = true;
       j.pub = pub;
       times.total_s = (performance.now() - t0) / 1000;
-      window.STEMLAB_TIMES = times;
+      window.STEMLAB_TIMES = { ...times, ...j.how };
       if (pub.status === 'done' && j.engine !== 'quick') localStorage.setItem('stemlab.web.speed', (times.total_s / pub.duration).toFixed(3));
     } catch (e) {
       if (j.pub.status !== 'cancelled') {
@@ -462,7 +509,11 @@
     try {
       await hydrate(j);
       const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '' });
-      if (r.data) return blobReply(new Blob([r.data], { type: r.type }), r.filename);
+      if (r.data) {
+        const file = new Blob([r.data], { type: r.type });
+        release(r.data);                                              // an export can be hundreds of MB
+        return blobReply(file, r.filename);
+      }
       const body = JSON.parse(r.text);
       if (r.status < 400) {
         if (rest.startsWith('/split/')) body.warnings = [];          // the page's own note says which split this is

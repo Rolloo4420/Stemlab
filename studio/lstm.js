@@ -1,5 +1,12 @@
 /* The LSTM layers of SCNet (web/kernel/lstm.c), run by the separation worker and its helper threads. */
 'use strict';
+/* WebKit starts a worker from inside a worker without going through the service worker, so that the file lacks the
+   headers a shared-memory page demands and is refused. A blob: address inherits them. */
+async function selfContained(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Could not load ' + url + ' (HTTP ' + res.status + ')');
+  return URL.createObjectURL(new Blob([await res.text()], { type: 'text/javascript' }));
+}
 async function createLstm(base, layers, blob, threads) {
   const shared = threads > 1 && self.crossOriginIsolated === true && typeof Worker === 'function';
   if (!shared) threads = 1;
@@ -31,8 +38,9 @@ async function createLstm(base, layers, blob, threads) {
   const helpers = [];
   if (threads > 1) {
     control = new Int32Array(new SharedArrayBuffer(8));                      // [generation, helpers done]
+    const script = await selfContained(base + 'lstmworker.js');
     await Promise.all(stacks.map((sp, i) => new Promise((ok, fail) => {
-      const w = new Worker(base + 'lstmworker.js');
+      const w = new Worker(script);
       helpers.push(w);
       w.onmessage = ok; w.onerror = (e) => fail(new Error('LSTM thread did not start ' + (e.message || '')));
       w.postMessage({ module, memory, control, sp, scratch: scratch[i + 1], job });

@@ -21,14 +21,15 @@ function wav(data, channels, bits) {
   v.setUint16(32, channels * bytes, true); v.setUint16(34, bits, true); tag(36, 'data'); v.setUint32(40, size, true);
   if (bits === 16) {
     const pcm = new Int16Array(out, 44, n * channels);
-    let seed = (Math.random() * 4294967296) | 1;
-    const rand = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+    let seed = (Math.random() * 4294967296) | 1;      // one xorshift step per sample, its two halves make the TPDF
     for (let c = 0; c < channels; c++) {
-      for (let i = 0, at = c; i < n; i++, at += channels) {
-        const x = data[c * n + i];
-        if (x === 0) continue;
-        const y = Math.floor(Math.max(-1, Math.min(1, x)) * 32768 + (rand() - rand()) + 0.5);
-        pcm[at] = y > 32767 ? 32767 : y < -32768 ? -32768 : y;
+      for (let i = 0, from = c * n, at = c; i < n; i++, at += channels) {
+        let x = data[from + i];
+        if (x === 0 || x !== x) continue;
+        if (x > 1) x = 1; else if (x < -1) x = -1;
+        seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+        const y = ((x * 32768 + ((seed & 0xffff) - (seed >>> 16)) / 65536 + 32768.5) | 0) - 32768;     // rounded
+        pcm[at] = y > 32767 ? 32767 : y;
       }
     }
   } else {
@@ -131,7 +132,7 @@ const ops = {
       }
       if (m.split) bridge.precomputed(split.peak);
     }
-    const pub = JSON.parse(bridge.run(m.job));
+    const pub = JSON.parse(bridge.run(m.job, JSON.stringify(m.warnings || [])));
     const stems = {};
     for (const sid of STEMS) {
       if (pub.status === 'done') stems[sid] = await outputs[sid].blob();
