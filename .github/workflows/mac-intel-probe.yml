@@ -1,0 +1,15 @@
+name: Mac Intel probe
+on:
+  push:
+    branches: [mac-intel-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - run: |
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.ncpu
+          which codesign hdiutil iconutil lipo
+          printf 'int main(){return 0;}' > a.c && clang -arch arm64 -mmacosx-version-min=11.0 a.c -o a && codesign -s - a && codesign -v a && file a
