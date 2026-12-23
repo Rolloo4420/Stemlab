@@ -5,6 +5,13 @@
    A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
    Exit code 1 when something that should work did not. */
 const fs = require('fs'), path = require('path'), zlib = require('zlib'), playwright = require('playwright'), serve = require('./serve');
+/* the number of samples a gapless player gets from an MP3, from its LAME "Info" frame */
+function mp3Samples(b) {
+  const at = b.indexOf('Info');
+  if (at < 0 || at > 40) throw new Error('MP3 without its Info frame');
+  const frames = b.readUInt32BE(at + 8), delays = at + 120 + 21, delay = (b[delays] << 4) | (b[delays + 1] >> 4), padding = ((b[delays + 1] & 15) << 8) | b[delays + 2];
+  return frames * 1152 - delay - padding;
+}
 /* every entry of a stored zip against its checksum -> [names] or an error */
 function readZip(file) {
   const b = fs.readFileSync(file);
@@ -19,6 +26,7 @@ function readZip(file) {
     if (method !== 0) throw new Error('unexpected compression in ' + file);
     if (zlib.crc32 && zlib.crc32(b.subarray(from, from + size)) !== crc) throw new Error(`bad checksum: ${name} in ${file}`);
     names.push(name);
+    if (/\.mp3$/.test(name)) names.mp3 = [...(names.mp3 || []), mp3Samples(b.subarray(from, from + size))];
     at += 46 + n + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32);
   }
   return names;
@@ -109,7 +117,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
       if (!/\.wav$/.test(d.suggestedFilename())) console.log('export:', d.suggestedFilename(), ((Date.now() - from) / 1000).toFixed(0), 's, renderer now', mem.now, 'MB');
       const to = file || path.join(out, d.suggestedFilename()); await d.saveAs(to);
       const size = fs.statSync(to).size, inside = /\.zip$/.test(to) ? readZip(to) : null;
-      if (inside) { console.log('  zip:', inside.length, 'files, checksums correct'); fs.rmSync(to); }        // large, and checked
+      if (inside) { console.log('  zip:', inside.length, 'files, checksums correct'); if (inside.mp3) { result.mp3_samples = [...new Set(inside.mp3)]; console.log('  mp3: samples', result.mp3_samples.join(' ')); } fs.rmSync(to); }        // large, and checked
       return path.basename(to) + ' ' + size + (inside ? ' ' + inside.length + ' files' : '');
     };
     for (const id of ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx']) {
@@ -128,6 +136,9 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
       result.downloads.push(await save(() => page.click('#exZip')));
       result.downloads.push(await save(() => page.click('#exAls')));
       result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?fmt=flac&transpose=2&start_downbeat=1&quantize=1/16&stems=bass,melody`)));
+      result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?fmt=mp3&report=0&midi=0`)));
+      const seconds = await page.evaluate(() => S.duration);
+      if (!result.mp3_samples || result.mp3_samples.length !== 1 || Math.abs(result.mp3_samples[0] / 44100 - seconds) > 0.02) problems.push(`MP3 length: ${result.mp3_samples} samples for ${seconds} s`);
       if (flags.includes('--heavy')) result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?transpose=2`)));
       await page.click('#exClose');
       phase('exports');

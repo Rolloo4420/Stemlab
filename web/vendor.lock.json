@@ -7,6 +7,10 @@
   "url": "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz",
   "sha256": "bdccdb9fbb9ab537247c0c734e9b1d2b1b338b4f2a09faa58f0dc1cfa27c312c"
  },
+ "lame.tgz": {
+  "url": "https://registry.npmjs.org/wasm-media-encoders/-/wasm-media-encoders-0.7.0.tgz",
+  "sha256": "1ffcadae8dd439253148dfc5e73dd1a0be89b61ba342886707d8b39123f26adc"
+ },
  "librosa-1.1.0-py3-none-any.whl": {
   "url": "https://files.pythonhosted.org/packages/b4/14/cb84cd1dd38d82e300a819d951167695a90836af610ac9447ed167dacf9f/librosa-1.1.0-py3-none-any.whl",
   "sha256": "b2be5ae78e6e869a38992314d63afc6355d0500dc371d4f90e0e91518fe5f3d8"

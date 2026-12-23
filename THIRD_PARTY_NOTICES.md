@@ -66,6 +66,8 @@ itself. Each Python wheel is copied whole, so it carries its own licence files.
 | SoundFile | BSD-3-Clause | github.com/bastibe/python-soundfile |
 | libsndfile (inside SoundFile's wheel; with FLAC, Ogg, Vorbis, Opus: BSD) | LGPL-2.1-or-later | github.com/libsndfile/libsndfile |
 | python-soxr and libsoxr | LGPL-2.1-or-later | github.com/dofuuz/python-soxr |
+| LAME 3.100 compiled to WebAssembly (`vendor/lame/mp3.wasm`, a separate file; MP3 export) | LGPL-2.0-or-later (`vendor/lame/LGPL-2.0.txt`) | sourceforge.net/projects/lame/files/lame/3.100 |
+| wasm-media-encoders 0.7.0 (the build of LAME and its JavaScript) | MIT, Copyright (c) arseneyr | github.com/arseneyr/wasm-media-encoders |
 | mido, cffi, platformdirs | MIT | their PyPI pages |
 | msgpack | Apache-2.0 | github.com/msgpack/msgpack-python |
 | packaging | Apache-2.0 or BSD-2-Clause | github.com/pypa/packaging |

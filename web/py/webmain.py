@@ -80,7 +80,7 @@ import fastapi                                                   # noqa: E402  (
 import fastlib                                                    # noqa: E402
 import pitchlite                                                  # noqa: E402
 import librosa.core.spectrum                                    # noqa: E402
-from app import analysis, audiofmt, jobrunner, perf, pitch, separation, server  # noqa: E402
+from app import analysis, audiofmt, jobrunner, media, perf, pitch, separation, server  # noqa: E402
 from app.fsutil import read_json, write_json                  # noqa: E402
 
 import librosa.util                                             # noqa: E402
@@ -285,6 +285,15 @@ def _export_stem_file(d, sid, fmt, n, work, offset_s=0.0):
 
 server._export_stem_file = _export_stem_file
 ZIPPED = [False]
+
+
+def _encode_mp3(wav_path, mp3_path, bitrate="256k"):
+    """media.encode_mp3 without ffmpeg: LAME in WebAssembly, run by the page (src/mp3.js)."""
+    y, _ = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    _lend(js.writeMp3, str(mp3_path), y.T, y.shape[1])
+
+
+media.encode_mp3 = _encode_mp3
 
 
 class _Zip:

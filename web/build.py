@@ -69,7 +69,7 @@ def main() -> None:
     lock = json.loads((WEB / "vendor.lock.json").read_text())
 
     shutil.rmtree(DIST, ignore_errors=True)
-    for d in ("static", "vendor/ort", "vendor/pyodide", "vendor/wheels", "model"):
+    for d in ("static", "vendor/ort", "vendor/pyodide", "vendor/wheels", "vendor/lame", "model"):
         (DIST / d).mkdir(parents=True)
 
     # Python runtime + packages
@@ -83,6 +83,12 @@ def main() -> None:
     with tarfile.open(fetch(cache, "ort.tgz", lock["ort.tgz"])) as tar:
         for n in ORT:
             (DIST / "vendor/ort" / n).write_bytes(tar.extractfile("package/dist/" + n).read())
+
+    with tarfile.open(fetch(cache, "lame.tgz", lock["lame.tgz"])) as tar:        # MP3 export
+        for n in ("dist/umd/WasmMediaEncoder.min.js", "wasm/mp3.wasm"):
+            (DIST / "vendor/lame" / Path(n).name).write_bytes(tar.extractfile("package/" + n).read())
+    for f in (WEB / "licenses").glob("*"):
+        shutil.copy(f, DIST / "vendor/lame" / f.name)
 
     # the model
     onnx = Path(a.onnx) if a.onnx else cache / "scnet.built.onnx"

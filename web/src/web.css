@@ -1,5 +1,5 @@
 /* things that only exist in the installed app */
-#revealBtn, #exGo, #exDest, #deviceChip, .draghandle, #aiDrumsBtn, label.chk:has(input[value="mp3"]), #qualityLbl, #quality { display: none !important; }
+#revealBtn, #exGo, #exDest, #deviceChip, .draghandle, #aiDrumsBtn, #qualityLbl, #quality { display: none !important; }
 .t-toast .btn { display: none !important; }
 #webStatus { margin-top: 8px; }
 #webStorage { margin-top: 8px; }

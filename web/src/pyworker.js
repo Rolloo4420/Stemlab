@@ -1,6 +1,6 @@
 /* Python (Pyodide) worker: runs the desktop app's own analysis and export code (app/*.py). One call at a time. */
 'use strict';
-let py = null, bridge = null;       // a module worker: Pyodide 314 does not run in a classic one
+let py = null, bridge = null, base = '';       // a module worker: Pyodide 314 does not run in a classic one
 /* free a large buffer now rather than whenever the garbage collector gets to it */
 const sink = new MessageChannel().port1;
 const release = (a) => { try { if (a.buffer.transfer) a.buffer.transfer(0); else sink.postMessage(null, [a.buffer]); } catch (e) { /* not ours */ } };
@@ -94,6 +94,10 @@ async function finishZip() {
   for (const f of zip.scratch.slice(zip.used)) await f.remove();
   return self.makeZip(zip.entries.map((e) => ({ name: e.name, blob: e.blob || refs[e.ref] })));
 }
+self.writeMp3 = (path, data, channels) => {      // data: the channels one after another
+  const n = data.length / channels;
+  py.FS.writeFile(path, self.encodeMp3([...Array(channels).keys()].map((c) => data.subarray(c * n, (c + 1) * n))), { canOwn: true });
+};
 /* "Split drums" / "Split vocals": the parts collect here (float, two files each), then become WAVs */
 const PARTS = { drums: ['kick', 'snare', 'hats'], vocals: ['lead', 'backing'] };
 let parts = null;                             // sid -> { raw: [left, right], wav }
@@ -134,6 +138,8 @@ async function init(m) {
   await import(m.base + 'store.js');
   await import(m.base + 'zip.js');
   await import(m.base + 'vocoder.js');
+  await import(m.base + 'mp3.js');
+  base = m.base;
   const { loadPyodide } = await import(m.base + 'vendor/pyodide/pyodide.mjs');
   py = await loadPyodide({ indexURL: m.base + 'vendor/pyodide/' });
   await py.loadPackage(m.packages.map((p) => (p.endsWith('.whl') ? m.base + 'vendor/wheels/' + p : p)), { messageCallback: () => {} });
@@ -167,6 +173,7 @@ const ops = {
     have = m.stems || {}; loaded = new Set(); zip = null;
     const exporting = /\/export(-als)?(\?|$)/.test(m.url);
     if (exporting) await prepareZip(m, (new URLSearchParams(m.url.split('?')[1] || '').get('stems') || '').split(',').filter(Boolean).length || STEMS.length);
+    if (/fmt=mp3|\.mp3(\?|$)/.test(m.url) || /"fmt":"mp3"/.test(m.body || '')) await self.loadMp3(base);
     const added = {};
     const split = m.method === 'POST' && m.url.match(/\/split\/(drums|vocals)(\?|$)/);
     if (split) await prepareParts(m, split[1]);
