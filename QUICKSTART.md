@@ -4,6 +4,7 @@ Splits a song into 8 stems (Drums, Bass, Mid bass, Pad, Chords, Melody, Vocals, 
 chords and the notes each stem plays on a piano, and exports WAV/FLAC/MP3 + MIDI for Ableton.
 
 ## Mac (Apple Silicon, macOS 11.3 or newer)
+*The Mac app is not released yet. Until then use the v1.4 zip from the download page.*
 1. Download **StemLab-Mac.dmg**, open it and drag **StemLab** onto **Applications**.
 2. First time only: in Applications, right-click **StemLab** > **Open** > **Open**.
 3. From then on, double-click StemLab. Closing its window quits it.

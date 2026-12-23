@@ -10,7 +10,7 @@ Fast mode aims to finish the whole job in **3 minutes or less** for a 5-minute t
 
 ## Download (version 1.5, a normal app)
 * **[StemLab for Windows](https://github.com/Rolloo4420/Stemlab/releases/latest/download/StemLab-Windows-Setup.exe)** (Windows 10/11, 64-bit)
-* **[StemLab for Mac](https://github.com/Rolloo4420/Stemlab/releases/latest/download/StemLab-Mac.dmg)** (Apple Silicon, macOS 11.3 or newer)
+* **[StemLab for Mac](https://github.com/Rolloo4420/Stemlab/releases/latest/download/StemLab-Mac.dmg)** (Apple Silicon, macOS 11.3 or newer) (not released yet: until then use the v1.4 zip below)
 
 Download, install, double-click the icon. StemLab opens in its own window: no Python, Terminal or browser needed, and the Fast AI model is included. Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
