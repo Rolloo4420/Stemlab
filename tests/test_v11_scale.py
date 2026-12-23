@@ -142,7 +142,7 @@ def api_and_ui():
         sc = rep.get("scale")
         check(bool(sc), f"report.json has a scale: {sc and (sc['name'], sc['fit'], sc['confidence'])}")
         check(sc and set(sc["pcs"]) == set(scales.scale_pcs(0, "major")), f"synthetic Am-F-C-G track: notes of C major / A minor (got {sc and sc['name']})")
-        check(sc and sc["name"] == "A natural minor", f"... and the key finder's A minor tonic tips the tie to A natural minor ({sc and sc['name']})")
+        check(sc and rep["key"]["name"] == "C major" and sc["name"] == "C major", f"... and the key finder's tonic (C major here, A minor second) tips the tie to C major ({sc and sc['name']})")
         check(sc and all(k in sc for k in ("notes", "fit", "confidence", "deciding_text", "safe_notes", "runner_ups", "parent_key", "profile")), "scale report has all fields")
         r = requests.post(f"{base}/api/jobs/{jid}/settings", json={"scale": "D# lydian"}).json()
         check(r["scale"]["name"] == "D# Lydian" and r["scale"]["user_set"], "settings: scale override")

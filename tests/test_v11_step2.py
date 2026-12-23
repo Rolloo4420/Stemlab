@@ -115,10 +115,21 @@ def analyse_synth(chords, intro_bars=0, drone=None, dur=None, bass_pcs=None):
     return tempo, ch, key, (n, bass, pads, dr)
 
 
+def krumhansl_key(harm):
+    """The chroma match used before v1.6: what resolve_key() was written to correct (still used for per-stem keys)."""
+    import librosa
+    from app import analysis
+    y = analysis._mono22(harm)
+    chroma = librosa.feature.chroma_cqt(y=y, sr=analysis.ASR, hop_length=1024, n_octaves=6, fmin=librosa.note_to_hz("C2"))
+    w = librosa.feature.rms(y=y, hop_length=1024)[0][: chroma.shape[1]] ** 2
+    return analysis.match_key((chroma[:, : len(w)] * w).sum(axis=1))
+
+
 # ------------------------------------------------------------------------------------------------ item 5
 def test_key():
     from app import analysis
-    tempo, ch, raw, _ = analyse_synth(EB_PROG, bass_pcs=EB_BASS)
+    tempo, ch, _, (n, bass, pads, dr) = analyse_synth(EB_PROG, bass_pcs=EB_BASS)
+    raw = krumhansl_key(bass + pads)
     res = analysis.resolve_key(raw, ch.get("bass_pcs"), ch)
     print(f"     raw chroma key: {raw['name']} (corr {raw['correlation']}, margin {raw.get('margin')}, relative gap {raw.get('relative_gap')}, uncertain {raw.get('uncertain')}) -> resolved: {res['name']} (uncertain {res['uncertain']}, {res.get('evidence')})")
     print(f"     progression: {ch['progression']}  bass pcs {ch.get('bass_pcs')}")
@@ -129,7 +140,8 @@ def test_key():
     check("C minor" in names and "D# major" in names, f"both readings are offered: {names}")
     check(res["uncertain"] and res["confidence"] <= 0.45, f"stays 'not sure' (confidence {res['confidence']})")
     # an unambiguous key stays as it was and is not flagged
-    t2, ch2, raw2, _ = analyse_synth(CM_PROG)
+    t2, ch2, _, (n2, bass2, pads2, dr2) = analyse_synth(CM_PROG)
+    raw2 = krumhansl_key(bass2 + pads2)
     r2 = analysis.resolve_key(raw2, ch2.get("bass_pcs"), ch2)
     check(r2["name"] == "C minor" and not r2["uncertain"], f"clear C minor track: {raw2['name']} -> {r2['name']}, uncertain={r2['uncertain']}")
     # explicit helpers
@@ -248,22 +260,22 @@ def test_settings(server, d):
     rep0 = json.loads((d / "report.json").read_text())
     auto = rep0["key"]
     print(f"     job key: {auto['name']} uncertain={auto.get('uncertain')} candidates={[c['name'] for c in auto['candidates']]}")
-    check(auto["name"] == "C minor" and auto["uncertain"], f"analysed job: C minor, not sure ({auto['name']})")
-    r = server.set_settings(jid, server.JobSettings(key="D# major"))
-    check(r["key"]["name"] == "D# major" and r["key"]["camelot"] == "5B" and r["key"]["user_set"], "choose D# major: key + Camelot update")
+    check(auto["name"] == "D# major" and "C minor" in [c["name"] for c in auto["candidates"]], f"analysed job: D# major, C minor offered ({auto['name']})")
+    r = server.set_settings(jid, server.JobSettings(key="C minor"))
+    check(r["key"]["name"] == "C minor" and r["key"]["camelot"] == "5A" and r["key"]["user_set"], "choose C minor: key + Camelot update")
     check(r["in_key"]["pad"].get("C") is True and r["in_key"]["pad"].get("A") is False if "A" in r["in_key"]["pad"] else True, "per-stem in/out-of-key colouring is recomputed")
     pub = server._public(server._load_job(jid))
-    check(pub["report"]["key"]["name"] == "D# major" and pub["key"] == "D# major" and pub["camelot"] == "5B", "job API + recent list serve the chosen key")
-    check(any(c["camelot"] == "6B" or c["camelot"] == "4B" for c in pub["report"]["key"]["compatible"]), "compatible keys follow")
+    check(pub["report"]["key"]["name"] == "C minor" and pub["key"] == "C minor" and pub["camelot"] == "5A", "job API + recent list serve the chosen key")
+    check(any(c["camelot"] == "6A" or c["camelot"] == "4A" for c in pub["report"]["key"]["compatible"]), "compatible keys follow")
     out = server.export_to_folder(jid, server.FolderExport(stems=["bass"], midi=False, report=True, reveal=False))
-    check(any("bass" in f.lower() and "D#" in f for f in out["files"]) and not any("Cm." in f for f in out["files"]), f"export names use the chosen key: {out['files']}")
+    check(any("bass" in f.lower() and "Cm" in f for f in out["files"]) and not any("D#." in f for f in out["files"]), f"export names use the chosen key: {out['files']}")
     rj = json.loads((Path(out["folder"]) / "report.json").read_text())
-    check(rj["key"]["name"] == "D# major", "exported report has the chosen key")
+    check(rj["key"]["name"] == "C minor", "exported report has the chosen key")
     zr = server.export(jid, stems="bass", transpose=2)
     rz = json.loads(zipfile.ZipFile(zr.path).read("report.json"))
-    check(rz["key"]["name"] == "F major" and rz["key"]["tonic"] == "F", f"transposed export moves the chosen key ({rz['key']['name']})")
+    check(rz["key"]["name"] == "D minor" and rz["key"]["tonic"] == "D", f"transposed export moves the chosen key ({rz['key']['name']})")
     r = server.set_settings(jid, server.JobSettings(key="auto"))
-    check(r["key"]["name"] == "C minor" and not r["key"].get("user_set"), "'auto' returns to the detected key")
+    check(r["key"]["name"] == "D# major" and not r["key"].get("user_set"), "'auto' returns to the detected key")
     for bad in ("Q minor", "C dorian", ""):
         try:
             server.set_settings(jid, server.JobSettings(key=bad)); check(False, f"bad key {bad!r} rejected")
@@ -292,8 +304,8 @@ def test_ui(server, jid, tmp):
         pg.goto(base + "?job=" + jid)
         pg.wait_for_function("S.ctx && S.report && S.report.complete && S.report.chords", timeout=60000)
         pg.wait_for_timeout(800)
-        check(pg.locator("#keyNotSure").count() == 1 and pg.eval_on_selector("#keyBig", "e => e.dataset.v") == "C minor", f"key tile: '{pg.eval_on_selector('#keyBig', 'e => e.dataset.v')}' + 'not sure' tag; sub: {pg.inner_text('#keySub')!r}")
-        check("D#" in pg.inner_text("#keySub") or "D♯" in pg.inner_text("#keySub"), "the second reading (D# major) is shown next to it")
+        check(pg.locator("#keyNotSure").count() == 0 and pg.eval_on_selector("#keyBig", "e => e.dataset.v") == "D# major", f"key tile: '{pg.eval_on_selector('#keyBig', 'e => e.dataset.v')}'; sub: {pg.inner_text('#keySub')!r}")
+        check("Cm" in pg.inner_text("#keySub") or "C minor" in pg.inner_text("#keySub"), "the second reading (C minor) is shown next to it")
         rows = pg.evaluate("[...document.querySelectorAll('#stems > .stem')].map(e => e.dataset.stem)")
         check(rows == ["drums", "bass", "midbass", "pad", "chords", "melody", "vocals", "sfx"], f"all 8 stems are listed: {rows}")
         check(pg.locator(".stem[data-stem=melody] .chip.quiet").count() == 1 and pg.locator(".stem[data-stem=bass] .chip.quiet").count() == 0, "quiet stems carry a 'quiet' badge")
@@ -305,13 +317,13 @@ def test_ui(server, jid, tmp):
         pg.click("#keyChange"); pg.wait_for_timeout(300)
         check(pg.locator("#keyMenu").is_visible(), "key menu opens")
         pg.screenshot(path=str(tmp / "key_menu.png"), clip={"x": 80, "y": 430, "width": 1340, "height": 480})
-        pg.locator("#keyMenu [data-key='D# major']").click(); pg.wait_for_timeout(900)
-        check(pg.evaluate("S.report.key.name") == "D# major" and pg.eval_on_selector("#keyBig", "e => e.dataset.v") == "D# major" and pg.eval_on_selector("#camBig", "e => e.dataset.v") == "5B", "picked D# major: key + Camelot tiles follow")
+        pg.locator("#keyMenu [data-key='C minor']").click(); pg.wait_for_timeout(900)
+        check(pg.evaluate("S.report.key.name") == "C minor" and pg.eval_on_selector("#keyBig", "e => e.dataset.v") == "C minor" and pg.eval_on_selector("#camBig", "e => e.dataset.v") == "5A", "picked C minor: key + Camelot tiles follow")
         check(pg.locator("#keyNotSure").count() == 0 and "set by you" in pg.inner_text("#keySub"), "tile says 'set by you', 'not sure' gone")
         pg.goto(base + "?job=" + jid); pg.wait_for_function("S.report && S.report.key", timeout=30000); pg.wait_for_timeout(500)
-        check(pg.evaluate("S.report.key.name") == "D# major", "chosen key is remembered per job after reload")
+        check(pg.evaluate("S.report.key.name") == "C minor", "chosen key is remembered per job after reload")
         pg.click("#keyChange"); pg.locator("#keyMenu .km-auto").click(); pg.wait_for_timeout(900)
-        check(pg.evaluate("S.report.key.name") == "C minor" and pg.locator("#keyNotSure").count() == 1, "'Auto-detected' restores C minor / not sure")
+        check(pg.evaluate("S.report.key.name") == "D# major" and pg.locator("#keyNotSure").count() == 0, "'Auto-detected' restores D# major")
         pg.keyboard.press("Escape")
         pg.screenshot(path=str(tmp / "key_unsure.png"), clip={"x": 0, "y": 0, "width": 1500, "height": 1000})
         check(not errors, f"no page errors: {errors[:2]}")

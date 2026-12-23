@@ -63,6 +63,8 @@ def _mono22(y: np.ndarray) -> np.ndarray:
 
 
 def fold_bpm(b: float, lo: float = 70.0, hi: float = 180.0) -> float:
+    if not np.isfinite(b) or b <= 0:
+        return 120.0                  # silence / no beats: the loop below would never end
     while b < lo:
         b *= 2
     while b > hi:
@@ -480,17 +482,85 @@ def key_from_user(name: str, auto: Optional[dict]) -> dict:
     k.update({"confidence": 1.0, "uncertain": False, "user_set": True, "margin": None,
               "candidates": (auto or {}).get("candidates", []), "auto_name": (auto or {}).get("name"),
               "runner_up": (auto or {}).get("name") if (auto or {}).get("name") != k["name"] else (auto or {}).get("runner_up"),
-              "correlation": (auto or {}).get("correlation")})
+              "correlation": (auto or {}).get("correlation"), "tuning_cents": (auto or {}).get("tuning_cents")})
     return k
 
 
-def analyze_key(harm_mix: np.ndarray) -> dict:
-    y = _mono22(harm_mix)
-    chroma = librosa.feature.chroma_cqt(y=y, sr=ASR, hop_length=AHOP * 2, n_octaves=6, fmin=librosa.note_to_hz("C2"))
-    rms = librosa.feature.rms(y=y, hop_length=AHOP * 2)[0][: chroma.shape[1]]
-    w = rms[: chroma.shape[1]] ** 2
-    prof = (chroma[:, : len(w)] * w).sum(axis=1)
-    return match_key(prof)
+# ---- key: templates-v2 ------------------------------------------------------------------------
+# Major/minor chroma templates (index 0 = tonic) and a bias for minor, learned by logistic regression on the features of
+# key_features(): GiantSteps key (200 EDM previews) + GTZAN (837 clips, Lerch key labels). 5-fold cross-validated MIREX
+# score (unseen tracks): EDM 0.684 (60 % exact), GTZAN 0.727 (66 % exact). See research/key/README.md.
+# The features must stay exactly as in the training run: any change to key_features() needs new templates.
+KEY_TEMPLATES = {
+    "major": np.array([1.62721, -0.85901, 0.3418, -0.70929, 1.04766, -0.13621,
+                      -0.94914, 1.3475, -0.29143, -0.02102, -1.43855, 0.04048]),
+    "minor": np.array([1.08697, -0.30926, -0.25906, 0.40866, -0.00545, -0.45897,
+                      -0.2477, 0.97236, -0.41104, -0.67854, 0.18711, -0.28508]),
+    "minor_bias": 3.73954,
+}
+KEY_SR = 11025
+KEY_HOP = 1024
+KEY_UNSURE_PROB = 0.45      # top probability below this -> "not sure"
+KEY_UNSURE_GAP = 0.10       # ... or the runner-up is this close
+
+
+def key_features(y22: np.ndarray) -> tuple:
+    """(chroma12, tuning_cents) of a mono 22.05 kHz signal: log-compressed, spectrally whitened, tuning-aligned chroma of
+    the harmonic part. chroma12 sums to 1 (all zeros for silence)."""
+    y = np.asarray(y22, dtype=np.float32)
+    if y.size == 0 or float(np.abs(y).max()) < 1e-5:
+        return np.zeros(12), 0.0
+    y = librosa.resample(y, orig_sr=ASR, target_sr=KEY_SR, res_type="soxr_hq")
+    y = librosa.effects.harmonic(y, margin=2.0)
+    X = np.abs(librosa.cqt(y, sr=KEY_SR, hop_length=KEY_HOP, fmin=librosa.note_to_hz("C1"), n_bins=252,
+                           bins_per_octave=36))
+    X = X[36:]                                                  # C2 .. B7
+    X = np.log1p(1000 * X / (X.max() + 1e-9))
+    X = np.maximum(X - ndi.uniform_filter1d(X, 36, axis=0), 0)  # whiten: keep what stands above its surroundings
+    sub = X.sum(1).reshape(-1, 3).sum(0)                        # energy per third of a semitone
+    k = int(np.argmax(sub))
+    X = np.roll(X, 2 if k == 2 else 1 - k, axis=0)          # centre sub-bin = in tune; k=2 is 33 c flat of the next note
+    c = X.reshape(-1, 12, 3, X.shape[1]).sum(0).sum(1)          # (12, frames)
+    c = (c * c.sum(0)).sum(1)                                   # loud, tonal frames count most
+    lo, mid, hi = float(sub[(k - 1) % 3]), float(sub[k]), float(sub[(k + 1) % 3])
+    curve = lo - 2 * mid + hi
+    frac = 0.5 * (lo - hi) / curve if curve < 0 else 0.0        # parabolic peak between the three thirds
+    cents = ((k + frac) * 100 / 3 + 50) % 100 - 50
+    return c / (c.sum() + 1e-9), float(np.clip(cents, -50, 50))
+
+
+def analyze_key(mix: np.ndarray) -> dict:
+    """Key of a mix: a mark22() signal, or raw 44.1 kHz audio (as for every analyze_*). The harmonic part is extracted
+    here. `confidence` is the probability of the best of the 24 keys."""
+    chroma, cents = key_features(_mono22(mix))
+    if chroma.std() < 1e-12:
+        return {"name": "unknown", "confidence": 0.0, "uncertain": True, "candidates": []}
+    rot = np.stack([np.roll(chroma, -pc) for pc in range(12)])
+    rot = (rot - rot.mean(-1, keepdims=True)) / (rot.std(-1, keepdims=True) + 1e-9)
+    s = np.concatenate([rot @ KEY_TEMPLATES["major"], rot @ KEY_TEMPLATES["minor"] + KEY_TEMPLATES["minor_bias"]])
+    prob = np.exp(s - s.max())
+    prob /= prob.sum()                                          # 0..11 major C..B, 12..23 minor
+    order = [int(i) for i in np.argsort(-prob)]
+
+    def cand(i: int) -> dict:
+        pc, minor, p = i % 12, i >= 12, round(float(prob[i]), 3)
+        return {"name": key_name(pc, minor), "tonic": NOTE_NAMES[pc], "mode": "minor" if minor else "major", "pc": pc,
+                "correlation": p, "probability": p}
+
+    best, second = order[0], order[1]
+    pc, minor = best % 12, best >= 12
+    rel = (pc + 3) % 12 if minor else (pc + 9) % 12 + 12
+    p1, p2 = float(prob[best]), float(prob[second])
+    cands = [cand(i) for i in order[:4]]
+    if rel not in order[:4]:
+        cands[-1] = cand(rel)
+    out = key_info(pc, minor)
+    out.update({"correlation": round(p1, 3), "confidence": round(p1, 2), "margin": round(p1 - p2, 3),
+                "relative_gap": round(p1 - float(prob[rel]), 3),
+                "uncertain": bool(p1 < KEY_UNSURE_PROB or p1 - p2 < KEY_UNSURE_GAP),
+                "runner_up": key_name(second % 12, second >= 12), "runner_up_correlation": round(p2, 3),
+                "candidates": cands, "tuning_cents": round(cents, 1), "method": "templates-v2"})
+    return out
 
 
 # ---------------------------------------------------------------- transcription
@@ -1267,9 +1337,7 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
 
     progress(0.0, "Analyzing tempo")
     f_energy = perf.stem_pool().submit(analyze_energy, y22["mix"])
-    harm22 = mark22(sum(pick22(k) for k in names if k != "drums"
-                        ) if len(quiet_ids) < len(names) - 1 else sum(y22[k] for k in names if k != "drums"))
-    f_key = perf.stem_pool().submit(analyze_key, harm22)
+    f_key = perf.stem_pool().submit(analyze_key, y22["mix"])          # from the mix: same result as the first look
     notes_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="stemlab-notes")
     futs = {sid: notes_pool.submit(transcribe_one, sid) for sid in pitched}
     notes_pool.shutdown(wait=False)
@@ -1295,10 +1363,6 @@ def analyze_job(mix: np.ndarray, stems: Dict[str, np.ndarray], levels: Dict[str,
     chords = analyze_chords(chord_src, mark22(pick22("bass") + pick22("midbass")), tempo["grid"], duration)
     if write_chord_midi(chords["segments"], bpm_x, midi_dir / "chord_progression.mid"):
         chords["midi"] = "chord_progression.mid"
-    key = resolve_key(key, chords.get("bass_pcs"), chords)
-    report["key"] = key
-    if on_info:
-        on_info({"key": key.get("name"), "camelot": key.get("camelot")})
     tempo["grid"]["downbeat"] = chords["downbeat"]
     tempo["grid"]["first_downbeat_s"] = round(first_downbeat(tempo["grid"]), 4)
     report["chords"] = chords
