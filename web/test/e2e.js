@@ -1,0 +1,80 @@
+/* Drop a file into the built page in Chromium, wait for the analysis, check the results, try splits and exports.
+   usage: node web/test/e2e.js song.wav OUTDIR [--quick] [--no-extras] [--workers=N]        (needs playwright) */
+const fs = require('fs'), path = require('path'), { chromium } = require('playwright'), serve = require('./serve');
+const [song, out, ...flags] = process.argv.slice(2);
+(async () => {
+  fs.mkdirSync(out, { recursive: true });
+  const server = await serve(0);
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1360, height: 950 }, acceptDownloads: true });
+  const problems = [];
+  page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
+  page.on('console', (m) => { if (m.type() === 'debug') console.log('  ' + m.text()); if (['error', 'warning'].includes(m.type())) problems.push(m.type() + ': ' + m.text()); });
+  page.on('requestfailed', (r) => problems.push('requestfailed: ' + r.url()));
+  const outside = [];
+  page.on('request', (r) => { if (!/^(http:\/\/127\.0\.0\.1|blob:|data:)/.test(r.url())) outside.push(r.url()); });
+  const workers = (flags.find((f) => f.startsWith('--workers=')) || '').split('=')[1];
+  await page.goto(`http://127.0.0.1:${server.address().port}/stemlab/${workers ? '?workers=' + workers : ''}`);
+  await page.setInputFiles('#fileInput', song);
+  if (flags.includes('--quick')) await page.selectOption('#engine', 'quick');
+  const t0 = Date.now();
+  await page.click('#startBtn');
+  let job, last = '';
+  for (;;) {
+    await page.waitForTimeout(1000);
+    job = await page.evaluate(async () => {
+      const list = await (await fetch('/api/jobs')).json();
+      if (!list.length) return { status: 'none', error: document.getElementById('errorBox').textContent };
+      return (await fetch('/api/jobs/' + list[0].id)).json();
+    });
+    const line = `${job.status} ${job.stage || ''}`;
+    if (line !== last) { console.log(((Date.now() - t0) / 1000).toFixed(1), line, job.error || ''); last = line; }
+    if (['done', 'error', 'cancelled'].includes(job.status) || (job.status === 'none' && job.error)) break;
+  }
+  const result = { wall_s: (Date.now() - t0) / 1000, times: await page.evaluate(() => window.STEMLAB_TIMES || null), job };
+  if (job.status === 'done') {
+    await page.waitForSelector('#playBtn:not([disabled])', { timeout: 60000 });
+    await page.click('#playBtn');
+    await page.waitForTimeout(1500);
+    result.playing_time = await page.textContent('#timeCur');
+    await page.click('#playBtn');
+    result.ui = await page.evaluate(() => Object.fromEntries(['bpmBig', 'keyBig', 'camBig', 'scaleBig', 'energyBig', 'chordProg'].map((i) => [i, document.getElementById(i).textContent])));
+    result.stem_rows = await page.locator('#stems > *').count();
+    await page.screenshot({ path: path.join(out, 'results.png') });
+    await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
+    const stems = path.join(out, 'stems'); fs.mkdirSync(stems, { recursive: true });
+    const save = async (act, file) => {
+      const [d] = await Promise.all([page.waitForEvent('download', { timeout: 180000 }), act()]);
+      const to = file || path.join(out, d.suggestedFilename()); await d.saveAs(to); return path.basename(to) + ' ' + fs.statSync(to).size;
+    };
+    for (const id of ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx']) {
+      await save(() => page.evaluate(([j, s]) => { const a = document.createElement('a'); a.href = `/api/jobs/${j}/stems/${s}.wav`; a.download = ''; document.body.append(a); a.click(); a.remove(); }, [job.id, id]), path.join(stems, id + '.wav'));
+    }
+    fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(result, null, 1));
+    if (!flags.includes('--no-extras')) {
+      result.downloads = [];
+      const clickHref = (href) => () => page.evaluate((h) => { const a = document.createElement('a'); a.href = h; a.download = ''; document.body.append(a); a.click(); a.remove(); }, href);
+      result.downloads.push(await save(() => page.click('#chordMidi')));
+      result.downloads.push(await save(() => page.locator('a.midi-dl').first().click()));
+      await page.click('#exportBtn');
+      await page.screenshot({ path: path.join(out, 'export.png') });
+      result.downloads.push(await save(() => page.click('#exZip')));
+      result.downloads.push(await save(() => page.click('#exAls')));
+      result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?fmt=flac&transpose=2&start_downbeat=1&quantize=1/16&stems=bass,melody`)));
+      await page.click('#exClose');
+      result.settings = await page.evaluate(async (id) => (await (await fetch(`/api/jobs/${id}/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tempo_scale: 2, key: 'C major' }) })).json()), job.id).then((s) => ({ bpm: s.tempo.bpm, key: s.key.name }));
+      for (const part of ['Split drums', 'Split vocals']) {
+        const t = Date.now();
+        await page.getByRole('button', { name: part }).click();
+        await page.waitForSelector(`text=${part === 'Split drums' ? 'Split from the drums stem' : 'APPROXIMATE split'}`, { timeout: 120000 }).catch(() => problems.push(part + ': parts did not appear'));
+        console.log(part, ((Date.now() - t) / 1000).toFixed(1), 's');
+      }
+      await page.screenshot({ path: path.join(out, 'splits.png'), fullPage: true });
+    }
+  } else await page.screenshot({ path: path.join(out, 'failed.png') });
+  result.problems = problems; result.outside_requests = outside;
+  fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(result, null, 1));
+  const { job: j, ...rest } = result;
+  console.log(JSON.stringify(rest, null, 1));
+  await browser.close(); server.close();
+})().catch((e) => { console.error(e); process.exit(1); });
