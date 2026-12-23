@@ -64,6 +64,7 @@
   function onPyEvent(m) {
     const d = m.data, j = jobs.get(d.id);
     if (!j || j.pub.status === 'cancelled') return;
+    if (m.event === 'stage') return stage(j, Math.max(j.pub.progress || 0, d.progress), d.text);
     // stems are offered to the player only once Python has finished and freed its memory (a 5 min song needs both)
     const progress = Math.max(j.pub.progress || 0, 0.45 + 0.55 * ((d.progress || 0) - 0.45) / 0.55);    // never backwards
     j.pub = { ...d, progress: Math.min(1, progress), status: 'running', stems_ready: false, stems_info: undefined, has_original: true, eta_s: null };
@@ -348,14 +349,14 @@
     for (let k = 0; k < c; k++) for (let i = 0; i < n; i++) data[i * c + k] = chans[k][i];
     return out;
   }
-  async function addJob(file, fields, jobId) {
+  async function addJob(file, fields, jobId) {        // fields.notes: 'bp' = Basic Pitch
     const lossy = LOSSY.test(file.name);
     const data = lossy ? await decode(file) : await file.arrayBuffer();
     const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy }, jobId }, [data]);
     if (r.status >= 400) throw new Error(JSON.parse(r.text).detail);
     const pub = JSON.parse(r.text).jobs[0];
     pub.has_original = true;
-    const j = { pub, stems: new Map(), file, lossy, engine: fields.engine, sent: Date.now() };
+    const j = { pub, stems: new Map(), file, lossy, engine: fields.engine, notes: fields.notes, sent: Date.now() };
     jobs.set(pub.id, j);
     return j;
   }
@@ -471,10 +472,10 @@
       }
       await libReady;
       if (lib.ok) { lib.lock(j.pub.id); await makeRoom(j.pub.duration * 44100 * 4 * 10, [j.pub.id]); }
-      const { pub, stems, inSong } = await call({ op: 'run', library: lib.ok, session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
+      const { pub, stems, inSong } = await call({ op: 'run', better: j.notes === 'bp', library: lib.ok, session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
         .catch((e) => { if (j.pub.status !== 'cancelled') killPython(e); throw e; });   // Python errors are caught inside: this is a crash
       lap('python_s');
-      if (pub.status === 'done' && j.engine !== 'quick' && pub.duration > 60) localStorage.setItem('stemlab.web.after', ((performance.now() - after) / 1000 / pub.duration).toFixed(3));
+      if (pub.status === 'done' && j.engine !== 'quick' && j.notes !== 'bp' && pub.duration > 60) localStorage.setItem('stemlab.web.after', ((performance.now() - after) / 1000 / pub.duration).toFixed(3));
       if (pub.status === 'done') {
         stage(j, 0.99, 'Finishing');
         for (const [name, blob] of Object.entries(stems)) j.stems.set(name, blob);
@@ -489,7 +490,7 @@
       if (pub.status === 'done') persist(j); else lib.remove(j.pub.id);
       times.total_s = (performance.now() - t0) / 1000;
       window.STEMLAB_TIMES = { ...times, ...j.how };
-      if (pub.status === 'done' && j.engine !== 'quick') localStorage.setItem('stemlab.web.speed', (times.total_s / pub.duration).toFixed(3));
+      if (pub.status === 'done' && j.engine !== 'quick' && j.notes !== 'bp') localStorage.setItem('stemlab.web.speed', (times.total_s / pub.duration).toFixed(3));
     } catch (e) {
       if (j.pub.status !== 'cancelled') {
         console.error(e);
@@ -530,7 +531,7 @@
     if (path === '/api/jobs' && method === 'POST') {
       try {
         if (!supported) throw new Error('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
-        const fd = opts.body, fields = { engine: fd.get('engine') || 'demucs', quality: 'fast' }, added = [];
+        const fd = opts.body, fields = { engine: fd.get('engine') || 'demucs', quality: 'fast', notes: notesMode() }, added = [];
         status('Preparing the engine (the first visit downloads about ' + CFG.firstVisitMB + ' MB)…');
         for (const f of fd.getAll('files')) added.push(await addJob(f, fields));
         status('');
@@ -561,7 +562,7 @@
     if (rest === '/retry') {                          // the upload is still here: run it again
       if (running || !['error', 'cancelled'].includes(j.pub.status)) return reply(409, { detail: 'Only a failed or cancelled job can be retried' });
       try {
-        const n = await addJob(j.file, { engine: j.engine, quality: 'fast' }, j.pub.id);
+        const n = await addJob(j.file, { engine: j.engine, quality: 'fast', notes: j.notes }, j.pub.id);
         queue.push(n); setTimeout(pump, 0);
         return reply(200, n.pub);
       } catch (e) { return reply(500, { detail: friendly(e.message) }); }
@@ -641,10 +642,23 @@
     sel.addEventListener('change', () => localStorage.setItem('stemlab.web.power', sel.value));
     label.append(sel); host.insertBefore(label, before);
   }
+  const notesMode = () => localStorage.getItem('stemlab.web.notes') || 'fast';
+  function notesChoice() {
+    const host = document.querySelector('#uploadCard .controls'), before = host && host.querySelector('.spacer');
+    if (!before) return;
+    const label = document.createElement('label'); label.className = 'field'; label.innerHTML = '<span class="lbl">Notes &amp; MIDI</span>';
+    const sel = document.createElement('select'); sel.id = 'webNotes';
+    for (const [v, t] of [['fast', 'Standard'], ['bp', 'Better (Basic Pitch): slower']]) sel.add(new Option(t, v));
+    sel.value = notesMode();
+    sel.title = 'Better uses the Basic Pitch model, as the desktop app does in High mode. It adds about a minute to a 5 minute song.';
+    sel.addEventListener('change', () => localStorage.setItem('stemlab.web.notes', sel.value));
+    label.append(sel); host.insertBefore(label, before);
+  }
   window.addEventListener('beforeunload', (e) => { if (active || lib.saving) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('DOMContentLoaded', async () => {
     if (!supported) return status('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
     powerChoice();
+    notesChoice();
     cleanStorage();
     libReady.then(showStorage);
     if (!(await isolate())) startPython();              // warm up while the user picks a file

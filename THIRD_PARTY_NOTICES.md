@@ -69,6 +69,7 @@ itself. Each Python wheel is copied whole, so it carries its own licence files.
 | LAME 3.100 compiled to WebAssembly (`vendor/lame/mp3.wasm`, a separate file; MP3 export) | LGPL-2.0-or-later (`vendor/lame/LGPL-2.0.txt`) | sourceforge.net/projects/lame/files/lame/3.100 |
 | wasm-media-encoders 0.7.0 (the build of LAME and its JavaScript) | MIT, Copyright (c) arseneyr | github.com/arseneyr/wasm-media-encoders |
 | mido, cffi, platformdirs | MIT | their PyPI pages |
+| Basic Pitch ONNX model (`model/basic_pitch/`, with its LICENSE and NOTICE; optional "Better" notes) | Apache-2.0, Copyright Spotify AB | github.com/spotify/basic-pitch |
 | msgpack | Apache-2.0 | github.com/msgpack/msgpack-python |
 | packaging | Apache-2.0 or BSD-2-Clause | github.com/pypa/packaging |
 | typing_extensions | PSF-2.0 | github.com/python/typing_extensions |

@@ -25,7 +25,7 @@ PYODIDE_PKGS = ["numpy", "scipy", "pycparser", "cffi", "soundfile", "soxr", "dec
                 "typing-extensions", "platformdirs", "packaging"]
 WHEELS = ["pooch-1.9.0-py3-none-any.whl", "mido-1.3.3-py3-none-any.whl", "librosa-1.1.0-py3-none-any.whl"]
 PYODIDE_CORE = ["pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"]
-ORT = ["ort.wasm.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"]
+ORT = ["ort.wasm.min.js", "ort.wasm.min.mjs", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"]
 
 
 # wording in app.js that only fits the installed app
@@ -89,6 +89,8 @@ def main() -> None:
             (DIST / "vendor/lame" / Path(n).name).write_bytes(tar.extractfile("package/" + n).read())
     for f in (WEB / "licenses").glob("*"):
         shutil.copy(f, DIST / "vendor/lame" / f.name)
+
+    shutil.copytree(ROOT / "app/models/basic_pitch", DIST / "model/basic_pitch")             # "Better notes"
 
     # the model
     onnx = Path(a.onnx) if a.onnx else cache / "scnet.built.onnx"

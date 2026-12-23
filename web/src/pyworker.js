@@ -153,6 +153,37 @@ async function init(m) {
   bridge = py.pyimport('webmain');
 }
 
+/* Basic Pitch (app/models/basic_pitch) through onnxruntime-web: the windows come from app/bpitch.py */
+let notesModel = null;
+async function betterNotes(job) {
+  const say = (progress, text) => postMessage({ event: 'stage', data: { id: job, progress, text } });
+  try {
+    if (!notesModel) {
+      say(0.7, 'Notes: loading Basic Pitch');
+      const ort = await import(base + 'vendor/ort/ort.wasm.min.mjs');
+      ort.env.wasm.wasmPaths = base + 'vendor/ort/';
+      ort.env.wasm.numThreads = 1;
+      const bytes = await (await fetch(base + 'model/basic_pitch/nmp.onnx')).arrayBuffer();
+      notesModel = { ort, session: await ort.InferenceSession.create(bytes, { executionProviders: ['wasm'] }) };
+    }
+    const { ort, session } = notesModel, stems = JSON.parse(bridge.notes_plan());
+    for (let s = 0; s < stems.length; s++) {
+      const count = bridge.notes_windows(stems[s]);
+      for (let i = 0; i < count; i++) {
+        say(0.7 + 0.15 * (s + i / count) / stems.length, `Listening for notes (Basic Pitch) ${Math.floor(100 * (s + i / count) / stems.length)}%`);
+        const proxy = bridge.notes_batch(i), buf = proxy.getBuffer('f32');
+        const x = new ort.Tensor('float32', buf.data.slice(buf.offset, buf.offset + buf.shape[0] * buf.shape[1]), [buf.shape[0], buf.shape[1], 1]);
+        buf.release(); proxy.destroy();
+        const out = await session.run({ 'serving_default_input_2:0': x });
+        bridge.notes_result(i, out['StatefulPartitionedCall:1'].data, out['StatefulPartitionedCall:2'].data);
+      }
+    }
+  } catch (e) {                     // the analysis then warns and uses the standard method, as the desktop app does
+    console.warn('Basic Pitch could not run: ' + e.message);
+  }
+  return bridge.notes_finish(job);
+}
+
 const ops = {
   init,
   dump(m) {                                   // the job's files, as Blobs
@@ -238,7 +269,8 @@ const ops = {
       }
       if (m.split) bridge.precomputed(split.peak);
     }
-    const pub = JSON.parse(bridge.run(m.job, JSON.stringify(m.warnings || [])));
+    let pub = JSON.parse(bridge.run(m.job, JSON.stringify(m.warnings || []), !!m.better));
+    if (pub.status === 'notes') pub = JSON.parse(await betterNotes(m.job));
     const stems = {}, inSong = {};              // inSong: the stems that are in the saved song's folder already
     for (const sid of STEMS) {
       if (pub.status === 'done' && m.library && dir && outputs[sid].onDisk()) inSong[sid] = sid + '.wav';

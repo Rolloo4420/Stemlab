@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import copy
 import functools
+import hashlib
 import json
 import os
 import re
@@ -80,7 +81,7 @@ import fastapi                                                   # noqa: E402  (
 import fastlib                                                    # noqa: E402
 import pitchlite                                                  # noqa: E402
 import librosa.core.spectrum                                    # noqa: E402
-from app import analysis, audiofmt, jobrunner, media, perf, pitch, separation, server  # noqa: E402
+from app import analysis, audiofmt, bpitch, jobrunner, media, perf, pitch, separation, server  # noqa: E402
 from app.fsutil import read_json, write_json                  # noqa: E402
 
 import librosa.util                                             # noqa: E402
@@ -516,18 +517,110 @@ def precomputed(peak):
     PRE["peak"] = peak
 
 
-def run(job_id, warnings="[]"):
-    server.JOBS[job_id]["warnings"] = list(server.JOBS[job_id].get("warnings") or []) + json.loads(warnings)
-    server._run_job(job_id)
+# ---- "Better notes": Basic Pitch as in the desktop app's High mode ---------------------------------------------------------
+# onnxruntime-web runs in JavaScript and only answers later, so the analysis is put off: the job runs up to it, the page runs
+# the network on the windows that app/bpitch.py asks for, and then app/analysis.py's analyze_job runs with those answers.
+BETTER = [False]
+DEFER: list = []
+_analyze_job = analysis.analyze_job
+
+
+def _analyze_or_defer(*a, **k):
+    if BETTER[0]:
+        DEFER.append((a, k))
+        return {}
+    return _analyze_job(*a, **k)
+
+
+analysis.analyze_job = _analyze_or_defer
+ANSWERS: dict = {}               # hash of a batch of windows -> (note, onset) activations
+ASKED: list = []                 # the batches of the stem being worked on
+
+
+class _Collect:                  # stands in for the onnxruntime session while the windows are being listed
+    def run(self, names, feed):
+        x = next(iter(feed.values()))
+        ASKED.append(np.ascontiguousarray(x, dtype=np.float32))
+        return [np.zeros((x.shape[0], 172, 88), np.float32) for _ in names]
+
+
+class _Replay:
+    def run(self, names, feed):
+        x = np.ascontiguousarray(next(iter(feed.values())), dtype=np.float32)
+        return ANSWERS[hashlib.sha1(x.tobytes()).digest()]
+
+
+def notes_plan():
+    """The stems whose notes Basic Pitch will be asked for (none when the job did not get that far)."""
+    if not DEFER:
+        return json.dumps([])
+    base = DEFER[0][1]["base"]
+    return json.dumps([r["id"] for r in base["stems"] if r["id"] != "drums" and not r["quiet"]])
+
+
+def notes_windows(sid):
+    """-> the number of batches of model windows for this stem."""
+    stems = DEFER[0][0][1]
+    ASKED.clear()
+    bpitch._session, bpitch._error = _Collect(), None
+    bpitch.predict(analysis._mono22(stems[sid]))
+    return len(ASKED)
+
+
+def notes_batch(i):
+    return ASKED[i]                                                  # float32 (batch, samples, 1)
+
+
+def notes_result(i, note, onset):
+    x = ASKED[i]
+    shape = (x.shape[0], note.length // x.shape[0] // 88, 88)
+    out = []
+    for js_array in (note, onset):
+        a = np.empty(js_array.length, np.float32)
+        js_array.assign_to(a)
+        out.append(a.reshape(shape))
+    ANSWERS[hashlib.sha1(x.tobytes()).digest()] = out
+
+
+def notes_finish(job_id):
+    a, k = DEFER.pop()
+    ASKED.clear()
+    k.update(transcriber="auto", deadline=None)                      # what High quality passes
     job = server.JOBS[job_id]
+    bpitch._session, bpitch._error = _Replay(), None
+    os.environ["STEMLAB_TRANSCRIBER"] = "auto"
+    try:
+        _analyze_job(*a, **k)
+    finally:
+        os.environ["STEMLAB_TRANSCRIBER"] = "cqt"
+        bpitch.reset()
+        ANSWERS.clear()
+    job.update(stage="Done", progress=1.0)
+    return _finish(job)
+
+
+def _finish(job):
     server._save(job)
     CACHE.clear()
     SOURCES.clear()
     PRE.clear()
     MEMO.clear()
+    DEFER.clear()
     import gc
     gc.collect()
     return json.dumps(server._public(job))
+
+
+def run(job_id, warnings="[]", better=False):
+    BETTER[0] = bool(better)
+    DEFER.clear()
+    server.JOBS[job_id]["warnings"] = list(server.JOBS[job_id].get("warnings") or []) + json.loads(warnings)
+    server._run_job(job_id)
+    job = server.JOBS[job_id]
+    BETTER[0] = False
+    if DEFER and job["status"] == "done":
+        return json.dumps({"status": "notes"})
+    return _finish(job)
 
 
 def dump(job_id):

@@ -1,6 +1,6 @@
 /* Drop a file into the built page, wait for the analysis, check the results, try splits and exports.
    usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private] [--no-sw]
-          [--heavy: also every stem transposed] [--no-storage: the page is refused disk storage, as in a private window]
+          [--notes=bp: Basic Pitch notes] [--heavy: also every stem transposed] [--no-storage: the page is refused disk storage, as in a private window]
           [--workers=N] [--threads=N] [--overlap=0|1]        (needs playwright)
    A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
    Exit code 1 when something that should work did not. */
@@ -73,6 +73,8 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   console.log('browser:', which, version, JSON.stringify(env));
   await page.setInputFiles('#fileInput', song);
   if (flags.includes('--quick')) await page.selectOption('#engine', 'quick');
+  const better = flags.includes('--notes=bp');
+  await page.selectOption('#webNotes', better ? 'bp' : 'fast');
   const t0 = Date.now();
   await page.click('#startBtn');
   let job, last = '';
@@ -107,6 +109,10 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     await page.click('#playBtn');
     result.ui = await page.evaluate(() => Object.fromEntries(['bpmBig', 'keyBig', 'camBig', 'scaleBig', 'energyBig', 'chordProg'].map((i) => { const e = document.getElementById(i); return [i, e.dataset.v || e.textContent]; })));
     result.stem_rows = await page.locator('#stems > *').count();
+    result.transcribers = [...new Set(((job.report || {}).stems || []).map((s) => s.transcriber).filter(Boolean))];
+    result.warnings = job.warnings;
+    if (better && result.transcribers.join() !== 'basic-pitch' && !result.transcribers.includes('basic-pitch')) problems.push('Basic Pitch was not used: ' + result.transcribers + ' ' + job.warnings);
+    if (!better && result.transcribers.join() !== 'cqt') problems.push('standard notes expected: ' + result.transcribers);
     result.note = await page.evaluate(() => (document.getElementById('webStatus') || {}).textContent || '');
     await page.screenshot({ path: path.join(out, 'results.png') });
     await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
