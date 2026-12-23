@@ -77,10 +77,16 @@ function istft(y) {                   // y: (SRC*4, BINS, FRAMES) -> (SRC, 2, CH
 
 /* The network is cut at its LSTM layers (web/split_onnx.py): the pieces between run in onnxruntime-web, the LSTMs in
    our own kernel, which uses the threads far better. */
+/* give a large buffer back now: left to the garbage collector, they pile up by hundreds of MB */
+const sink = new MessageChannel().port1;
+function release(a) {
+  try { if (a.buffer.transfer) a.buffer.transfer(0); else sink.postMessage(null, [a.buffer]); } catch (e) { /* not ours to free */ }
+}
 let parts = null, lstm = null, header = null, needed = null;
 async function load(m) {
   importScripts(m.base + 'vendor/ort/ort.wasm.min.js', m.base + 'lstm.js');
   ort.env.wasm.wasmPaths = m.base + 'vendor/ort/';
+  if (typeof Worker !== 'function') m.threads = 1;               // no workers inside workers (old Safari)
   ort.env.wasm.numThreads = m.threads;
   const size = new DataView(m.model).getUint32(0, true);
   header = JSON.parse(new TextDecoder().decode(new Uint8Array(m.model, 4, size)));
@@ -98,7 +104,10 @@ async function load(m) {
 async function network(spec) {
   const values = new Map([['x', new ort.Tensor('float32', spec, [1, 4, BINS, FRAMES])]]);
   let step = 0;
-  const drop = () => { const keep = needed[step++]; for (const k of values.keys()) if (!keep.has(k)) values.delete(k); };
+  const drop = () => {
+    const keep = needed[step++];
+    for (const [k, t] of values) if (!keep.has(k)) { values.delete(k); release(t.data); }
+  };
   for (let i = 0; i < parts.length; i++) {
     const p = header.parts[i], feeds = {};
     for (const name of p.inputs) feeds[name] = values.get(name);
@@ -119,10 +128,13 @@ onmessage = async (e) => {
       await load(m);
       postMessage({ op: 'ready', kernel: lstm.kind, threads: lstm.threads });
     } else if (m.op === 'chunk') {
-      const raw = await network(stft(m.x));            // the inverse STFT is another worker's job: it overlaps with
+      const spec = stft(m.x);
+      release(m.x);
+      const raw = await network(spec);                 // the inverse STFT is another worker's job: it overlaps with
       postMessage({ op: 'raw', id: m.id, raw }, [raw.buffer]);                                      // the next chunk
     } else if (m.op === 'istft') {
       const y = istft(m.raw);
+      release(m.raw);
       postMessage({ op: 'chunk', id: m.id, y }, [y.buffer]);
     }
   } catch (err) { postMessage({ op: 'error', message: String((err && err.message) || err) }); }

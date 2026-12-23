@@ -2,7 +2,8 @@
 'use strict';
 let py = null, bridge = null;       // a module worker: Pyodide 314 does not run in a classic one
 /* free a large buffer now rather than whenever the garbage collector gets to it */
-const release = (a) => { if (a.buffer.transfer) a.buffer.transfer(0); };
+const sink = new MessageChannel().port1;
+const release = (a) => { try { if (a.buffer.transfer) a.buffer.transfer(0); else sink.postMessage(null, [a.buffer]); } catch (e) { /* not ours */ } };
 
 /* ---- the running job: the separation's results (still in the page's arrays, or the DSP split's files) and its stems */
 let held = null;            // { drums: [L, R], vocals: [L, R], bass, other } as given by the page
@@ -100,6 +101,7 @@ const ops = {
   first(m) { return JSON.parse(bridge.first_look(m.job)); },          // while the separation runs: tempo, key, energy
   async block(m) {                            // one block of the DSP split
     const res = bridge.dsp_block(m.bass, m.other, m.from, m.to);
+    release(m.bass); release(m.other);
     for (const sid of res) {
       const proxy = res.get(sid), buf = proxy.getBuffer('f32'), n = buf.shape[1];
       if (!split.files[sid]) split.files[sid] = [await self.scratchFile(split.dir, sid + '.l'), await self.scratchFile(split.dir, sid + '.r')];

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import copy
+import functools
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import uuid
 import js
 import numpy as np
 from pyodide.ffi import create_proxy
+import scipy.signal
 from scipy import sparse
 
 sys.path.insert(0, "/site/stubs")
@@ -258,6 +260,19 @@ def _overlap_add(y, ytmp, hop_length):
 
 
 librosa.core.spectrum.__dict__["__overlap_add"] = _overlap_add
+
+# the note timing designs the same few band filters thousands of times
+_frozen = lambda v: tuple(v) if isinstance(v, (list, tuple)) else v
+
+
+def _cached_butter(*args, **kw):
+    out = _design(tuple(map(_frozen, args)), tuple(sorted((k, _frozen(v)) for k, v in kw.items())))
+    return tuple(a.copy() for a in out) if isinstance(out, tuple) else out.copy()
+
+
+_real_butter = scipy.signal.butter
+_design = functools.lru_cache(maxsize=512)(lambda args, kw: _real_butter(*args, **dict(kw)))
+scipy.signal.butter = _cached_butter
 
 
 def _in_process(kind, payload, on_state, cancelled, hook=None):

@@ -7,7 +7,8 @@
   const realFetch = window.fetch.bind(window);
   const SR = 44100, CHUNK = 11 * SR, FADE = Math.floor(CHUNK / 10), SOURCES = 4;
   const LOSSY = /\.(mp3|ogg|m4a|aac)$/i;
-  const release = (a) => { if (a.buffer.transfer) a.buffer.transfer(0); };
+  const sink = new MessageChannel().port1;
+  const release = (a) => { try { if (a.buffer.transfer) a.buffer.transfer(0); else sink.postMessage(null, [a.buffer]); } catch (e) { /* not ours */ } };
   const jobs = new Map();                             // id -> {pub, stems: Map(name -> Blob), original: File, ...}
   const queue = [];
   let active = null;
@@ -19,7 +20,8 @@
     if (!el && host) { el = document.createElement('div'); el.id = 'webStatus'; el.className = 'note'; el.setAttribute('role', 'status'); host.append(el); }
     if (el) { el.textContent = text || ''; el.hidden = !text; }
   };
-  const supported = typeof WebAssembly === 'object' && typeof Worker === 'function' && typeof BigInt === 'function' && !!(window.AudioContext || window.webkitAudioContext) && !!window.crypto;
+  const SIMD = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11];
+  const supported = typeof WebAssembly === 'object' && WebAssembly.validate(new Uint8Array(SIMD)) && typeof Worker === 'function' && typeof BigInt === 'function' && !!(window.AudioContext || window.webkitAudioContext) && !!window.crypto;
 
   /* ---------------- Python worker */
   let pyw = null, pyReady = null, pySeq = 0, pyGen = 0, pyHeld = null;     // pyHeld: the finished job whose files are in the worker
@@ -68,6 +70,7 @@
     // stems are offered to the player only once Python has finished and freed its memory (a 5 min song needs both)
     const progress = Math.max(j.pub.progress || 0, 0.45 + 0.55 * ((d.progress || 0) - 0.45) / 0.55);    // never backwards
     j.pub = { ...d, progress: Math.min(1, progress), status: 'running', stems_ready: false, stems_info: undefined, has_original: true, eta_s: null };
+    if (d.stage === 'Loading') j.pub.stage = 'Writing stems';       // the split was already made: nothing to load
     j.pub.eta_s = eta(j);
   }
 
@@ -133,7 +136,9 @@
       workers = mode === 'low' ? 1 : mode === 'fast' ? Math.min(4, cores) : Math.min(2, cores);
       threads = 1;
     }
-    return { workers: +q.get('workers') || workers, threads: +q.get('threads') || threads };
+    /* The DSP split runs beside the network unless the least memory is asked for. */
+    const overlap = q.has('overlap') ? q.get('overlap') !== '0' : mode !== 'low';
+    return { workers: +q.get('workers') || workers, threads: +q.get('threads') || threads, overlap };
   }
   /* the chunking and crossfade of app/scnet.py */
   function chunkStarts(n) {
@@ -152,21 +157,41 @@
     }
     return w;
   }
+  /* A long signal kept in pieces, so that the stretches already used can be given back one by one. */
+  const PIECE = 10 * SR;
+  function pieces(n) {
+    const list = [];
+    const each = (from, to, f) => {
+      for (let at = from; at < to;) {
+        const k = Math.floor(at / PIECE), start = k * PIECE, end = Math.min(to, start + PIECE);
+        if (!list[k]) list[k] = new Float32Array(Math.min(PIECE, n - start));
+        f(list[k], at - start, end - at, at);
+        at = end;
+      }
+    };
+    return {
+      add(at, src, gain) { each(at, at + src.length, (p, o, len, t) => { for (let i = 0; i < len; i++) p[o + i] += src[t - at + i] * gain[t - at + i]; }); },
+      divide(from, to, by) { each(from, to, (p, o, len, t) => { for (let i = 0; i < len; i++) p[o + i] /= by[t + i]; }); },
+      copy(from, to, into, at) { each(from, to, (p, o, len, t) => into.set(p.subarray(o, o + len), at + t - from)); },
+      free(before) { for (let k = 0; k < list.length && (k + 1) * PIECE <= before; k++) if (list[k]) { release(list[k]); list[k] = null; } },
+    };
+  }
+
   /* While the network runs, Python (idle until then) makes the first look at tempo / key and splits the finished
      stretches into pads, chords, melody, ...: app/separation.py's own blocks, with the results kept here as Blobs. */
-  async function dspSplit(j, n, sources) {
+  async function dspSplit(j, n, sources, early) {
     const blocks = await call({ op: 'plan', session: SESSION, job: j.pub.id, length: n });
     const jobs = [];
     let next = 0, failed = null;
-    const first = call({ op: 'first', job: j.pub.id })
-      .then((info) => { if (j.pub.status === 'running') Object.assign(j.pub, info); }).catch(() => {});   // only a head start
+    const first = early ? call({ op: 'first', job: j.pub.id })
+      .then((info) => { if (j.pub.status === 'running') Object.assign(j.pub, info); }).catch(() => {}) : null;   // a head start
     return {
       feed(final) {
         while (next < blocks.length && blocks[next][1] <= final) {
           const [from, to, a, end] = blocks[next++];
-          const [bass, other] = [1, 2].map((s) => {
+          const [bass, other] = sources.map((both) => {
             const x = new Float32Array(2 * (to - from));
-            x.set(sources[s][0].subarray(from, to)); x.set(sources[s][1].subarray(from, to), to - from);
+            both.forEach((track, c) => { track.copy(from, to, x, c * (to - from)); track.free(next < blocks.length ? blocks[next][0] : n); });
             return x;
           });
           jobs.push(call({ op: 'block', bass, other, from: a - from, to: end - from }, [bass.buffer, other.buffer])
@@ -183,28 +208,31 @@
   }
   async function separate(j, L, R, only) {
     const n = L.length;
-    const out = [...Array(SOURCES)].map(() => [new Float32Array(n), new Float32Array(n)]);
     let sum = 0, sq = 0, silent = true;
     for (let i = 0; i < n; i++) { const v = (L[i] + R[i]) / 2; sum += v; if (L[i] || R[i]) silent = false; }
     const mu = sum / n;
     for (let i = 0; i < n; i++) { const v = (L[i] + R[i]) / 2 - mu; sq += v * v; }
     const sd = Math.sqrt(sq / n);
-    if (sd < 1e-7 || silent) return { sources: out, split: false };
+    const whole = () => [new Float32Array(n), new Float32Array(n)];
+    if (sd < 1e-7 || silent) return { sources: [whole(), whole(), whole(), whole()], split: false };
+    /* drums and vocals are stems; bass and "other" are only needed until the DSP split has read them */
+    const stems = { 0: whole(), 3: whole() }, rest = [1, 2].map(() => [pieces(n), pieces(n)]);
     const starts = chunkStarts(n), length = Math.min(n, CHUNK), p = plan(), count = Math.min(only || p.workers, starts.length);
     const weight = new Float32Array(n);
     for (const a of starts) { const w = chunkWindow(a, length, n); for (let i = 0; i < length; i++) weight[a + i] += w[i]; }
     const bytes = await model((t) => stage(j, 0.01, 'Separating: ' + t));
     stage(j, 0.014, 'Separating: loading SCNet');
-    const split = await dspSplit(j, n, out);
+    const split = await dspSplit(j, n, rest, p.overlap);
     const arrived = new Array(starts.length).fill(false);
     let prefix = 0, final = 0;          // chunks added in a row, and the samples that no later chunk will change
     const advance = () => {
       while (prefix < starts.length && arrived[prefix]) prefix++;
       const upTo = prefix < starts.length ? starts[prefix] : n;
       if (upTo <= final) return;
-      for (const s of out) for (const ch of s) for (let i = final; i < upTo; i++) ch[i] /= weight[i];
+      for (const s of Object.values(stems)) for (const ch of s) for (let i = final; i < upTo; i++) ch[i] /= weight[i];
+      for (const s of rest) for (const track of s) track.divide(final, upTo, weight);
       final = upTo;
-      split.feed(final);
+      if (p.overlap) split.feed(final);
     };
     const workers = [];
     j.stopSep = null;
@@ -226,10 +254,11 @@
           return w;
         };
         const post = spawn((m) => {                     // inverse STFT and overlap-add
-          const a = starts[m.id], win = chunkWindow(a, length, n);
+          const a = starts[m.id], gain = chunkWindow(a, length, n).map((w) => w * sd);
           for (let s = 0; s < SOURCES; s++) for (let c = 0; c < 2; c++) {
-            const src = m.y.subarray((s * 2 + c) * CHUNK, (s * 2 + c) * CHUNK + length), dst = out[s][c];
-            for (let i = 0; i < length; i++) dst[a + i] += src[i] * (win[i] * sd);
+            const src = m.y.subarray((s * 2 + c) * CHUNK, (s * 2 + c) * CHUNK + length);
+            if (stems[s]) { const dst = stems[s][c]; for (let i = 0; i < length; i++) dst[a + i] += src[i] * gain[i]; }
+            else rest[s - 1][c].add(a, src, gain);
           }
           release(m.y);
           arrived[m.id] = true;
@@ -249,8 +278,9 @@
       });
     } finally { workers.forEach((w) => w.terminate()); j.stopSep = null; }
     stage(j, 0.45, 'Splitting pads / chords / melody');
+    split.feed(n);                                         // everything, when it was not done beside the network
     await split.finish((q) => stage(j, 0.45 + 0.1 * q, 'Splitting pads / chords / melody'));
-    return { sources: out, split: true };
+    return { sources: [stems[0], null, null, stems[3]], split: true };
   }
 
   /* ---------------- jobs */
@@ -338,7 +368,6 @@
       const transfer = [];
       if (sep.sources) {
         const [drums, bass, other, vocals] = sep.sources;
-        if (sep.split) bass.concat(other).forEach(release);          // already used by the DSP split
         sources = sep.split ? { drums, vocals } : { drums, bass, other, vocals };
         for (const both of Object.values(sources)) transfer.push(both[0].buffer, both[1].buffer);
         sep.sources = null;
@@ -394,7 +423,7 @@
     }
     if (path === '/api/jobs' && method === 'POST') {
       try {
-        if (!supported) throw new Error('This browser is too old for StemLab. Use a current Firefox, Chrome or Safari.');
+        if (!supported) throw new Error('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
         const fd = opts.body, fields = { engine: fd.get('engine') || 'demucs', quality: 'fast' }, added = [];
         status('Preparing the engine (the first visit downloads about ' + CFG.firstVisitMB + ' MB)…');
         for (const f of fd.getAll('files')) added.push(await addJob(f, fields));
@@ -491,7 +520,7 @@
   }
   window.addEventListener('beforeunload', (e) => { if (active) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('DOMContentLoaded', async () => {
-    if (!supported) return status('This browser is too old for StemLab. Use a current Firefox, Chrome or Safari.');
+    if (!supported) return status('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
     powerChoice();
     cleanStorage();
     if (!(await isolate())) startPython();              // warm up while the user picks a file

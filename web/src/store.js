@@ -13,26 +13,39 @@ self.openStore = async function (session, job, needBytes) {
   } catch (e) { dir = null; }
   return dir;
 };
-/* a file that can be written and read synchronously (Python cannot wait), or its stand-in in memory */
+/* A file that can be written and read synchronously (Python cannot wait). It moves into memory if the disk refuses:
+   a private window's storage is small, and the estimate above can be too hopeful. */
 self.scratchFile = async function (dir, name) {
+  let file = null, h = null, size = 0, parts = [];
   if (dir) {
     try {
-      const file = await dir.getFileHandle(name, { create: true }), h = await file.createSyncAccessHandle();
+      file = await dir.getFileHandle(name, { create: true });
+      h = await file.createSyncAccessHandle();
       await h.truncate(0);                             // a promise in older Safari
-      let size = 0;
-      return {
-        append(bytes) { const n = h.write(bytes, { at: size }); if (n !== bytes.byteLength) throw new Error('The disk is full.'); size += n; },
-        read() { const out = new Uint8Array(size); h.read(out, { at: 0 }); return out.buffer; },
-        async blob() { await h.flush(); await h.close(); return file.getFile(); },
-        async remove() { try { await h.close(); await dir.removeEntry(name); } catch (e) { /* already gone */ } },
-      };
-    } catch (e) { /* no synchronous handles here: fall through to memory */ }
+    } catch (e) { h = null; }                          // no synchronous handles here
   }
-  let parts = [];
+  const fromDisk = () => { const out = new Uint8Array(size); h.read(out, { at: 0 }); return out; };
+  const close = async () => { try { await h.close(); await dir.removeEntry(name); } catch (e) { /* already gone */ } };
   return {
-    append(bytes) { parts.push(new Blob([bytes])); },
-    read() { return new FileReaderSync().readAsArrayBuffer(new Blob(parts)); },
-    async blob() { const b = new Blob(parts); parts = []; return b; },
-    async remove() { parts = []; },
+    append(bytes) {
+      if (h) {
+        try {
+          if (h.write(bytes, { at: size }) !== bytes.byteLength) throw new Error('short write');
+          size += bytes.byteLength;
+          return;
+        } catch (e) {
+          parts = [new Blob([fromDisk()])];
+          close();                                     // frees the space for the files that stay on disk
+          h = null;
+        }
+      }
+      parts.push(new Blob([bytes]));
+    },
+    read() { return h ? fromDisk().buffer : new FileReaderSync().readAsArrayBuffer(new Blob(parts)); },
+    async blob() {
+      if (h) { await h.flush(); await h.close(); return file.getFile(); }
+      const b = new Blob(parts); parts = []; return b;
+    },
+    async remove() { parts = []; if (h) await close(); h = null; },
   };
 };

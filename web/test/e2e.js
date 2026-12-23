@@ -1,12 +1,15 @@
 /* Drop a file into the built page in Chromium, wait for the analysis, check the results, try splits and exports.
-   usage: node web/test/e2e.js song.wav OUTDIR [--quick] [--no-extras] [--workers=N]        (needs playwright) */
+   usage: node web/test/e2e.js song.wav OUTDIR [--quick] [--no-extras] [--private] [--workers=N] [--overlap=0|1]        (needs playwright)
+   A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window. */
 const fs = require('fs'), path = require('path'), { chromium } = require('playwright'), serve = require('./serve');
 const [song, out, ...flags] = process.argv.slice(2);
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   const server = await serve(0);
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1360, height: 950 }, acceptDownloads: true });
+  const options = { viewport: { width: 1360, height: 950 }, acceptDownloads: true };
+  const profile = flags.includes('--private') ? null : fs.mkdtempSync(path.join(require('os').tmpdir(), 'stemlab-profile-'));
+  const browser = profile ? await chromium.launchPersistentContext(profile, options) : await chromium.launch();
+  const page = await browser.newPage(profile ? {} : options);
   const problems = [];
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'debug') console.log('  ' + m.text()); if (['error', 'warning'].includes(m.type())) problems.push(m.type() + ': ' + m.text()); });
@@ -14,7 +17,7 @@ const [song, out, ...flags] = process.argv.slice(2);
   page.on('requestfailed', (r) => problems.push('requestfailed: ' + r.url()));
   const outside = [];
   page.on('request', (r) => { if (!/^(http:\/\/127\.0\.0\.1|blob:|data:)/.test(r.url())) outside.push(r.url()); });
-  const workers = (flags.find((f) => f.startsWith('--workers=')) || '').split('=')[1];
+
   const mem = { peak: 0, renderer: 0 };                 // Linux: proportional set size of the browser's processes, MB
   const sample = () => {
     let total = 0, biggest = 0;
@@ -29,7 +32,7 @@ const [song, out, ...flags] = process.argv.slice(2);
     mem.now = Math.round(biggest); mem.peak = Math.max(mem.peak, Math.round(total)); mem.renderer = Math.max(mem.renderer, Math.round(biggest));
   };
   const sampler = fs.existsSync('/proc/self/smaps_rollup') ? setInterval(sample, 700) : null;
-  await page.goto(`http://127.0.0.1:${server.address().port}/stemlab/${workers ? '?workers=' + workers : ''}`);
+  await page.goto(`http://127.0.0.1:${server.address().port}/stemlab/?${flags.filter((f) => f.startsWith('--') && f.includes('=')).map((f) => f.slice(2)).join('&')}`);
   await page.waitForTimeout(2500);                        // the service worker reloads the page once
   console.log('isolated:', await page.evaluate(() => self.crossOriginIsolated));
   await page.setInputFiles('#fileInput', song);
@@ -96,4 +99,5 @@ const [song, out, ...flags] = process.argv.slice(2);
   const { job: j, ...rest } = result;
   console.log(JSON.stringify(rest, null, 1));
   await browser.close(); server.close();
+  if (profile) fs.rmSync(profile, { recursive: true, force: true });
 })().catch((e) => { console.error(e); process.exit(1); });
