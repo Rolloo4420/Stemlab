@@ -75,6 +75,7 @@ ffsetup.ensure_ffmpeg = lambda: None
 sys.modules["app.ffsetup"] = ffsetup
 
 import fastapi                                                   # noqa: E402  (the stand-in in stubs/)
+import fastlib                                                    # noqa: E402
 import librosa.core.spectrum                                    # noqa: E402
 from app import analysis, audiofmt, jobrunner, perf, separation, server  # noqa: E402
 
@@ -99,6 +100,7 @@ def _frame(x, *, frame_length, hop_length, axis=-1, writeable=False, subok=False
 
 
 librosa.util.frame = _frame
+fastlib.install()
 
 LOSSY: set = set()                  # uploads the browser decoded: their stems are 16-bit, as in the desktop app
 _bits = audiofmt.source_bits
@@ -316,7 +318,8 @@ def precomputed(peak):
     PRE["peak"] = peak
 
 
-def run(job_id):
+def run(job_id, warnings="[]"):
+    server.JOBS[job_id]["warnings"] = list(server.JOBS[job_id].get("warnings") or []) + json.loads(warnings)
     server._run_job(job_id)
     job = server.JOBS[job_id]
     server._save(job)

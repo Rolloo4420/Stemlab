@@ -51,6 +51,23 @@ class FC(torch.nn.Module):
 for i, f in enumerate(m.separation_net.feature_conversion):
     m.separation_net.feature_conversion[i] = FC(f.inverse, f.channels)
 
+# The fusion layers convolve their input stacked on itself (x.repeat(1, 2, 1, 1)): the same as convolving x once with
+# the two halves of the weights added, at half the multiplications. These were the most expensive layers of the network.
+class Fusion(torch.nn.Module):
+    def __init__(self, conv):
+        super().__init__()
+        w, h = conv.weight.detach(), conv.in_channels // 2
+        self.conv = torch.nn.Conv2d(h, conv.out_channels, 3, stride=1, padding=1)
+        self.conv.weight.data.copy_(w[:, :h] + w[:, h:])
+        self.conv.bias.data.copy_(conv.bias.detach())
+
+    def forward(self, x, skip):
+        return torch.nn.functional.glu(self.conv(x + skip), dim=1)
+
+
+for pair in m.decoder:
+    pair[0] = Fusion(pair[0].conv)
+
 
 class Core(torch.nn.Module):
     def __init__(self):

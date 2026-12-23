@@ -64,7 +64,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   if (job.status === 'done') {
     await page.waitForSelector('#playBtn:not([disabled])', { timeout: 60000 });
     await page.click('#playBtn');
-    await page.waitForTimeout(1500);
+    await page.waitForFunction(() => /[1-9]/.test(document.getElementById('timeCur').dataset.v || ''), null, { timeout: 15000 }).catch(() => {});
     result.playing_time = await page.evaluate(() => { const e = document.getElementById('timeCur'); return e.dataset.v || e.textContent; });
     await page.click('#playBtn');
     result.ui = await page.evaluate(() => Object.fromEntries(['bpmBig', 'keyBig', 'camBig', 'scaleBig', 'energyBig', 'chordProg'].map((i) => { const e = document.getElementById(i); return [i, e.dataset.v || e.textContent]; })));

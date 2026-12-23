@@ -24,6 +24,8 @@ jobs:
         run: |
           pip install -q torch==2.16.0 numpy==2.5.5 scipy==1.18.1 onnx==1.24.0
           python web/build.py
+          pip install -q librosa==1.1.0
+          python web/test/fastlib_check.py
           mkdir site-test
           node web/test/synth.js 20 site-test/synth20.wav
           node web/test/synth.js 300 site-test/synth300.wav

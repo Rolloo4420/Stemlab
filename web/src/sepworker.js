@@ -97,6 +97,7 @@ async function load(m) {
       { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false, extra: { session: { intra_op: { allow_spinning: '0' }, inter_op: { allow_spinning: '0' } } } }));
   }
   lstm = await createLstm(m.base, header.lstm, blob, m.threads);
+  release(new Uint8Array(m.model));                             // both have their own copies of the weights
   /* what is still needed after each step, so that everything else can be dropped at once */
   const steps = header.parts.flatMap((p, i) => (i < header.lstm.length ? [p.inputs, [header.lstm[i].x]] : [p.inputs]));
   needed = steps.map((_, i) => new Set(steps.slice(i + 1).flat().concat('y')));
