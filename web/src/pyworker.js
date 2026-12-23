@@ -1,6 +1,8 @@
 /* Python (Pyodide) worker: runs the desktop app's own analysis and export code (app/*.py). One call at a time. */
 'use strict';
 let py = null, bridge = null;       // a module worker: Pyodide 314 does not run in a classic one
+/* free a large buffer now rather than whenever the garbage collector gets to it */
+const release = (a) => { if (a.buffer.transfer) a.buffer.transfer(0); };
 
 async function init(m) {
   const { loadPyodide } = await import(m.base + 'vendor/pyodide/pyodide.mjs');
@@ -50,10 +52,13 @@ const ops = {
         buf.data.set(m.sources[i][0], buf.offset);
         buf.data.set(m.sources[i][1], buf.offset + m.sources[i][0].length);
         buf.release(); proxy.destroy();
+        m.sources[i].forEach(release);
         m.sources[i] = null;
       });
     }
-    return JSON.parse(bridge.run(m.job));
+    const pub = JSON.parse(bridge.run(m.job));
+    pub.wasm_mb = Math.round(py._module.HEAPU8.length / 1048576);
+    return pub;
   },
 };
 
