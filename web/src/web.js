@@ -223,6 +223,7 @@
     const bytes = await model((t) => stage(j, 0.01, 'Separating: ' + t));
     stage(j, 0.014, 'Separating: loading SCNet');
     const split = await dspSplit(j, n, rest, p.overlap);
+    j.how = { cores: navigator.hardwareConcurrency || 0, workers: count, threads: p.threads };
     const arrived = new Array(starts.length).fill(false);
     let prefix = 0, final = 0;          // chunks added in a row, and the samples that no later chunk will change
     const advance = () => {
@@ -270,6 +271,7 @@
         });
         for (let k = 0; k < count; k++) {
           const w = spawn((m) => {
+            if (m.op === 'ready') Object.assign(j.how, { kernel: m.kernel, threads: m.threads });
             if (m.op === 'raw') post.postMessage({ op: 'istft', id: m.id, raw: m.raw }, [m.raw.buffer]);
             feed(w);
           });
@@ -385,7 +387,7 @@
       pub.has_original = true;
       j.pub = pub;
       times.total_s = (performance.now() - t0) / 1000;
-      window.STEMLAB_TIMES = times;
+      window.STEMLAB_TIMES = { ...times, ...j.how };
       if (pub.status === 'done' && j.engine !== 'quick') localStorage.setItem('stemlab.web.speed', (times.total_s / pub.duration).toFixed(3));
     } catch (e) {
       if (j.pub.status !== 'cancelled') {

@@ -1,0 +1,75 @@
+# Builds the browser version from a clean cache and runs its end-to-end test in the browsers it has to work in.
+# The numbers go to the log: time per stage, cores used, results and page errors.
+name: Web app
+on:
+  push:
+    branches: [web-app]
+    paths: ['web/**', 'app/**', '.github/workflows/web.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405   # v6.2.0
+        with: { python-version: '3.13' }
+      - name: Build the site
+        run: |
+          pip install -q torch==2.16.0 numpy==2.5.5 onnx==1.24.0
+          python web/build.py
+          mkdir site-test
+          node web/test/synth.js 20 site-test/synth20.wav
+          node web/test/synth.js 300 site-test/synth300.wav
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f   # v6.0.0
+        with:
+          name: site
+          path: |
+            web/dist
+            site-test
+          include-hidden-files: true
+          retention-days: 3
+
+  browsers:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53   # v6.0.0
+        with: { name: site }
+      - name: Playwright and ${{ matrix.browser }}
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps ${{ matrix.browser }}
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+          nproc; free -g
+      - name: 20 s song
+        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=${{ matrix.browser }}
+      - name: 5 min song
+        if: ${{ !cancelled() && matrix.browser != 'webkit' }}
+        run: node web/test/e2e.js site-test/synth300.wav "$RUNNER_TEMP/out300" --browser=${{ matrix.browser }} --no-extras
+
+  edge:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53   # v6.0.0
+        with: { name: site }
+      - name: 20 s song in Edge
+        shell: bash
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=msedge

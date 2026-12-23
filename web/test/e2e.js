@@ -1,20 +1,25 @@
-/* Drop a file into the built page in Chromium, wait for the analysis, check the results, try splits and exports.
-   usage: node web/test/e2e.js song.wav OUTDIR [--quick] [--no-extras] [--private] [--workers=N] [--overlap=0|1]        (needs playwright)
-   A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window. */
-const fs = require('fs'), path = require('path'), { chromium } = require('playwright'), serve = require('./serve');
+/* Drop a file into the built page, wait for the analysis, check the results, try splits and exports.
+   usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private]
+          [--workers=N] [--threads=N] [--overlap=0|1]        (needs playwright)
+   A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
+   Exit code 1 when something that should work did not. */
+const fs = require('fs'), path = require('path'), playwright = require('playwright'), serve = require('./serve');
 const [song, out, ...flags] = process.argv.slice(2);
+const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chromium').split('=')[1];
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   const server = await serve(0);
   const options = { viewport: { width: 1360, height: 950 }, acceptDownloads: true };
   const profile = flags.includes('--private') ? null : fs.mkdtempSync(path.join(require('os').tmpdir(), 'stemlab-profile-'));
-  const browser = profile ? await chromium.launchPersistentContext(profile, options) : await chromium.launch();
+  const type = playwright[which === 'msedge' ? 'chromium' : which], channel = which === 'msedge' ? { channel: 'msedge' } : {};
+  const browser = profile ? await type.launchPersistentContext(profile, { ...options, ...channel }) : await type.launch(channel);
   const page = await browser.newPage(profile ? {} : options);
   const problems = [];
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'debug') console.log('  ' + m.text()); if (['error', 'warning'].includes(m.type())) problems.push(m.type() + ': ' + m.text()); });
   page.on('dialog', (d) => { problems.push('dialog: ' + d.message()); console.log('dialog: ' + d.message()); d.dismiss(); });
   page.on('requestfailed', (r) => problems.push('requestfailed: ' + r.url()));
+  page.on('crash', () => { console.log('FAIL: the page crashed'); process.exit(1); });
   const outside = [];
   page.on('request', (r) => { if (!/^(http:\/\/127\.0\.0\.1|blob:|data:)/.test(r.url())) outside.push(r.url()); });
 
@@ -24,23 +29,27 @@ const [song, out, ...flags] = process.argv.slice(2);
     for (const pid of fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p))) {
       try {
         const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-        if (!/chrome|headless_shell/.test(cmd)) continue;
+        if (!/chrome|headless_shell|msedge|firefox|WebKit|MiniBrowser/.test(cmd)) continue;
         const kb = +fs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8').match(/^Pss:\s+(\d+)/m)[1];
-        total += kb / 1024; if (cmd.includes('--type=renderer')) biggest = Math.max(biggest, kb / 1024);
+        total += kb / 1024; if (/--type=renderer|-contentproc|WebKitWebProcess/.test(cmd)) biggest = Math.max(biggest, kb / 1024);
       } catch (e) { /* gone */ }
     }
     mem.now = Math.round(biggest); mem.peak = Math.max(mem.peak, Math.round(total)); mem.renderer = Math.max(mem.renderer, Math.round(biggest));
   };
   const sampler = fs.existsSync('/proc/self/smaps_rollup') ? setInterval(sample, 700) : null;
-  await page.goto(`http://127.0.0.1:${server.address().port}/stemlab/?${flags.filter((f) => f.startsWith('--') && f.includes('=')).map((f) => f.slice(2)).join('&')}`);
+  await page.goto(`http://127.0.0.1:${server.address().port}/stemlab/?${flags.filter((f) => f.startsWith('--') && f.includes('=') && !f.startsWith('--browser=')).map((f) => f.slice(2)).join('&')}`);
   await page.waitForTimeout(2500);                        // the service worker reloads the page once
-  console.log('isolated:', await page.evaluate(() => self.crossOriginIsolated));
+  const version = (profile ? browser.browser() : browser) ? (profile ? browser.browser() : browser).version() : await page.evaluate(() => navigator.userAgent);
+  const env = await page.evaluate(() => ({ isolated: self.crossOriginIsolated, cores: navigator.hardwareConcurrency, ua: navigator.userAgent }));
+  console.log('browser:', which, version, JSON.stringify(env));
   await page.setInputFiles('#fileInput', song);
   if (flags.includes('--quick')) await page.selectOption('#engine', 'quick');
   const t0 = Date.now();
   await page.click('#startBtn');
   let job, last = '';
+  const limit = +(process.env.E2E_LIMIT_S || 1500);
   for (;;) {
+    if (Date.now() - t0 > limit * 1000) { job = { status: 'timeout', stage: last }; break; }
     await page.waitForTimeout(1000);
     job = await page.evaluate(async () => {
       const list = await (await fetch('/api/jobs')).json();
@@ -51,15 +60,16 @@ const [song, out, ...flags] = process.argv.slice(2);
     if (line !== last) { console.log(((Date.now() - t0) / 1000).toFixed(1), line, job.error || '', 'renderer now ' + mem.now + ' MB'); last = line; }
     if (['done', 'error', 'cancelled'].includes(job.status) || (job.status === 'none' && job.error)) break;
   }
-  const result = { peak_MB_analysis: { ...mem }, wall_s: (Date.now() - t0) / 1000, times: await page.evaluate(() => window.STEMLAB_TIMES || null), job };
+  const result = { browser: which, version, ...env, peak_MB_analysis: { ...mem }, wall_s: (Date.now() - t0) / 1000, times: await page.evaluate(() => window.STEMLAB_TIMES || null), job };
   if (job.status === 'done') {
     await page.waitForSelector('#playBtn:not([disabled])', { timeout: 60000 });
     await page.click('#playBtn');
     await page.waitForTimeout(1500);
-    result.playing_time = await page.textContent('#timeCur');
+    result.playing_time = await page.evaluate(() => { const e = document.getElementById('timeCur'); return e.dataset.v || e.textContent; });
     await page.click('#playBtn');
-    result.ui = await page.evaluate(() => Object.fromEntries(['bpmBig', 'keyBig', 'camBig', 'scaleBig', 'energyBig', 'chordProg'].map((i) => [i, document.getElementById(i).textContent])));
+    result.ui = await page.evaluate(() => Object.fromEntries(['bpmBig', 'keyBig', 'camBig', 'scaleBig', 'energyBig', 'chordProg'].map((i) => { const e = document.getElementById(i); return [i, e.dataset.v || e.textContent]; })));
     result.stem_rows = await page.locator('#stems > *').count();
+    result.note = await page.evaluate(() => (document.getElementById('webStatus') || {}).textContent || '');
     await page.screenshot({ path: path.join(out, 'results.png') });
     await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
     const stems = path.join(out, 'stems'); fs.mkdirSync(stems, { recursive: true });
@@ -100,4 +110,15 @@ const [song, out, ...flags] = process.argv.slice(2);
   console.log(JSON.stringify(rest, null, 1));
   await browser.close(); server.close();
   if (profile) fs.rmSync(profile, { recursive: true, force: true });
+  const failed = [];
+  if (j.status !== 'done') failed.push(`the job is ${j.status}: ${j.error || j.stage}`);
+  else {
+    if (result.stem_rows !== 8) failed.push('stem rows: ' + result.stem_rows);
+    for (const f of fs.readdirSync(path.join(out, 'stems'))) if (fs.statSync(path.join(out, 'stems', f)).size < 1000) failed.push('empty stem ' + f);
+    if (!/[1-9]/.test(result.playing_time)) failed.push('playback did not advance: ' + result.playing_time);
+  }
+  failed.push(...problems.filter((p) => !p.startsWith('warning:') && !p.startsWith('requestfailed: blob:')));
+  if (outside.length) failed.push('requests to other sites: ' + outside.join(' '));
+  console.log(failed.length ? 'FAIL: ' + failed.join(' | ') : 'PASS');
+  process.exit(failed.length ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
