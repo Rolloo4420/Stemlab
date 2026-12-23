@@ -95,6 +95,11 @@ def _frame(x, *, frame_length, hop_length, axis=-1, writeable=False, subok=False
 
 librosa.util.frame = _frame
 
+# app/analysis.py: fold_bpm(0), which a silent file produces, never returns
+from app import analysis                                         # noqa: E402
+_fold = analysis.fold_bpm
+analysis.fold_bpm = lambda b, *a, **k: _fold(b if b > 0 else 120.0, *a, **k)
+
 LOSSY: set = set()                  # uploads the browser decoded: their stems are 16-bit, as in the desktop app
 _bits = audiofmt.source_bits
 audiofmt.source_bits = lambda p: 16 if str(p) in LOSSY else _bits(p)

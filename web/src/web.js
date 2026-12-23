@@ -297,6 +297,7 @@
     }
   }
   function friendly(msg) {
+    if (/LibsndfileError|Format not recognised/.test(msg)) return 'This file could not be read as audio. Try converting it to WAV or FLAC.';
     if (/memory|allocation|Array buffer|OOM/i.test(msg)) return 'Ran out of memory. Close other tabs and apps, reload the page and try a shorter file.';
     return msg.split('\n').filter(Boolean).pop() || 'Something went wrong.';
   }
@@ -340,7 +341,7 @@
     if (rest === '/original.wav') return blobReply(j.lossy ? new Blob([await decode(j.file)], { type: 'audio/wav' }) : j.file, j.file.name);
     let s = rest.match(/^\/stems\/(\w+)\.wav$/);
     if (s && j.stems.has(s[1])) return blobReply(j.stems.get(s[1]), `${j.pub.name}_${s[1]}.wav`);
-    if (!rest && method === 'GET' && (running || !j.saved)) return reply(200, j.pub);
+    if (!rest && method === 'GET') return reply(200, j.pub);          // the page's copy is kept up to date
     if (!rest && method === 'DELETE') {
       if (running) return reply(409, { detail: 'Job is running' });
       jobs.delete(m[1]);
