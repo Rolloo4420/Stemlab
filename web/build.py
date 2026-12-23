@@ -85,12 +85,13 @@ def main() -> None:
             (DIST / "vendor/ort" / n).write_bytes(tar.extractfile("package/dist/" + n).read())
 
     # the model
-    onnx = DIST / "model/scnet.onnx"
-    if a.onnx:
-        shutil.copy(a.onnx, onnx)
-    else:
+    onnx = Path(a.onnx) if a.onnx else cache / "scnet.built.onnx"
+    if not a.onnx:
         ck = "scnet_checkpoint_musdb18.ckpt"
         subprocess.run([sys.executable, str(WEB / "export_onnx.py"), str(fetch(cache, ck, lock[ck])), str(onnx)], check=True)
+    model = DIST / "model/scnet.bin"
+    subprocess.run([sys.executable, str(WEB / "split_onnx.py"), str(onnx), str(model)], check=True)
+    shutil.copytree(WEB / "kernel", DIST / "kernel", ignore=shutil.ignore_patterns("*.c", "*.sh"))
 
     # our own code
     with zipfile.ZipFile(DIST / "py.zip", "w", zipfile.ZIP_DEFLATED) as z:
@@ -112,7 +113,7 @@ def main() -> None:
 
     size = lambda p: p.stat().st_size
     first = sum(size(f) for f in DIST.rglob("*") if f.is_file())
-    cfg = {"model": {"file": "model/scnet.onnx", "size": size(onnx), "sha256": sha256(onnx)}, "packages": PYODIDE_PKGS + WHEELS,
+    cfg = {"model": {"file": "model/scnet.bin", "size": size(model), "sha256": sha256(model)}, "packages": PYODIDE_PKGS + WHEELS,
            "firstVisitMB": round(first / 1e6 / 5) * 5}
     ver = hashlib.sha256(b"".join(f.read_bytes() for f in sorted(DIST.glob("*.*")) + sorted((DIST / "static").iterdir())
                                   if f.is_file())).hexdigest()[:10]

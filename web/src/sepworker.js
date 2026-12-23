@@ -75,21 +75,51 @@ function istft(y) {                   // y: (SRC*4, BINS, FRAMES) -> (SRC, 2, CH
   return out;
 }
 
-let session = null;
+/* The network is cut at its LSTM layers (web/split_onnx.py): the pieces between run in onnxruntime-web, the LSTMs in
+   our own kernel, which uses the threads far better. */
+let parts = null, lstm = null, header = null, needed = null;
+async function load(m) {
+  importScripts(m.base + 'vendor/ort/ort.wasm.min.js', m.base + 'lstm.js');
+  ort.env.wasm.wasmPaths = m.base + 'vendor/ort/';
+  ort.env.wasm.numThreads = m.threads;
+  const size = new DataView(m.model).getUint32(0, true);
+  header = JSON.parse(new TextDecoder().decode(new Uint8Array(m.model, 4, size)));
+  const blob = new Uint8Array(m.model, 4 + size);
+  parts = [];
+  for (const p of header.parts) {
+    parts.push(await ort.InferenceSession.create(blob.subarray(p.at[0], p.at[0] + p.at[1]),
+      { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false, extra: { session: { intra_op: { allow_spinning: '0' }, inter_op: { allow_spinning: '0' } } } }));
+  }
+  lstm = await createLstm(m.base, header.lstm, blob, m.threads);
+  /* what is still needed after each step, so that everything else can be dropped at once */
+  const steps = header.parts.flatMap((p, i) => (i < header.lstm.length ? [p.inputs, [header.lstm[i].x]] : [p.inputs]));
+  needed = steps.map((_, i) => new Set(steps.slice(i + 1).flat().concat('y')));
+}
+async function network(spec) {
+  const values = new Map([['x', new ort.Tensor('float32', spec, [1, 4, BINS, FRAMES])]]);
+  let step = 0;
+  const drop = () => { const keep = needed[step++]; for (const k of values.keys()) if (!keep.has(k)) values.delete(k); };
+  for (let i = 0; i < parts.length; i++) {
+    const p = header.parts[i], feeds = {};
+    for (const name of p.inputs) feeds[name] = values.get(name);
+    const res = await parts[i].run(feeds);
+    for (const name of p.outputs) values.set(name, res[name]);
+    drop();
+    if (i === header.lstm.length) break;
+    const l = header.lstm[i], x = values.get(l.x), [T, B] = x.dims;
+    values.set(l.y, new ort.Tensor('float32', lstm.run(i, x.data, T, B), [T, 2, B, l.H]));
+    drop();
+  }
+  return values.get('y').data;
+}
 onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.op === 'init') {
-      importScripts(m.base + 'vendor/ort/ort.wasm.min.js');
-      ort.env.wasm.wasmPaths = m.base + 'vendor/ort/';
-      ort.env.wasm.numThreads = m.threads;
-      session = await ort.InferenceSession.create(m.model, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
-      postMessage({ op: 'ready' });
+      await load(m);
+      postMessage({ op: 'ready', kernel: lstm.kind, threads: lstm.threads });
     } else if (m.op === 'chunk') {
-      const spec = stft(m.x);
-      const res = await session.run({ x: new ort.Tensor('float32', spec, [1, 4, BINS, FRAMES]) });
-      const raw = await res.y.getData();
-      const y = istft(raw);
+      const y = istft(await network(stft(m.x)));
       postMessage({ op: 'chunk', id: m.id, y }, [y.buffer]);
     }
   } catch (err) { postMessage({ op: 'error', message: String((err && err.message) || err) }); }
