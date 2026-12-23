@@ -23,7 +23,7 @@ def chroma(X, lo_oct=1, hi_oct=7, comp=None, whiten=False, frame_norm=False, tun
         X = np.maximum(X - uniform_filter1d(X, 36, axis=0), 0)
     if tune:
         s = X.sum(1).reshape(-1,3).sum(0); k = int(np.argmax(s))   # sub-bin with most energy = tuning
-        X = np.roll(X, 1-k, axis=0)
+        X = np.roll(X, 2 if k == 2 else 1 - k, axis=0)
     c = X.reshape(-1, 12, 3, X.shape[1]).sum(axis=(0)) [:,1,:] if False else X.reshape(-1,12,3,X.shape[1]).sum(0).sum(1)
     if frame_norm:
         e = c.sum(0); keep = e > np.percentile(e, 10)

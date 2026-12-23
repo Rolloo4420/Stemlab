@@ -7,8 +7,8 @@ MIREX key score: 1 exact, 0.5 a fifth off (same mode), 0.3 relative, 0.2 paralle
 
 | | before (v1.5) | v1.6 |
 |---|---|---|
-| Key, EDM (mix only) | 0.456 (36 % exact) | 0.669 (59 % exact), 5-fold CV |
-| Key, GTZAN | 0.551 (44 % exact) | 0.696 (63 % exact), 5-fold CV |
+| Key, EDM (mix only) | 0.456 (36 % exact) | 0.684 (60 % exact), 5-fold CV |
+| Key, GTZAN | 0.551 (44 % exact) | 0.727 (66 % exact), 5-fold CV |
 | Key, EDM, real app path (SCNet stems), 38 tracks | 0.416 (32 %) | 0.645 (58 %) |
 | Tempo GTZAN, exact / within ½×, 2× | 71 % / 91 % | unchanged (no method found that helps) |
 
@@ -21,8 +21,8 @@ Findings:
    much better.
 2. The bass-histogram / chord-root resolver made the new key worse (0.645 -> 0.439), so the job no longer uses it.
 3. The key from the harmonic part of the full mix beats the key from the summed stems (0.645 vs 0.558).
-4. The top probability works as a confidence: 0.8+ is right 92 % of the time, 0.5-0.6 68 %, under 0.4 about 35 %. The
-   true key is among the top 3 for 83 % of tracks.
+4. The top probability works as a confidence: 0.8+ is right 88 % of the time, 0.5-0.6 61 %, under 0.4 about 32 %. The
+   true key is among the top 3 for 87 % of tracks.
 5. Tempo: retuning the prior / keep threshold and a learned half/double classifier both stayed at 71 %.
 6. Stems: Wiener re-mask, residual hand-back and channel-swap TTA do not help SCNet small; 50 % chunk overlap gives
    +0.1 dB at 2.3x the time. SCNet large vs small: drums +0.9, vocals +0.8, other +0.4, bass -0.4 dB at 4.5x the time.
@@ -49,8 +49,7 @@ the data under `/home/user/data` (`gsaudio/` + `gs_labels.tsv` as `filename<TAB>
 `run_eval.py` and `pipe_eval.py` call the app's key functions, so the "before" numbers need the app at commit 79e4928.
 `keyv2.py` is the 22.05 kHz prototype; the app and the training use the 11.025 kHz path of `feat11.py`.
 
-## Known issue
-When the strongest third of a semitone is the lowest-flat one (sub-bin 2, about 33 cents flat of the next note),
-`key_features()` folds it into the semitone below, as the training features did. Such tracks are usually read a semitone
-low. Correcting the roll for that case alone, with the same templates, on the cached training features (not
-cross-validated): GTZAN 0.703 -> 0.729, EDM 0.670 -> 0.691. Fixing it should go with retraining.
+## Tuning fold (fixed)
+The first build folded the lowest third of a semitone (sub-bin 2, 33 cents flat of the next note) into the semitone
+below, so flat-tuned tracks read a semitone low. Fixed in `key_features()` and in `keyexp.py`; the templates were
+retrained on the corrected features and the CV scores above are from that run.

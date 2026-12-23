@@ -63,6 +63,8 @@ def _mono22(y: np.ndarray) -> np.ndarray:
 
 
 def fold_bpm(b: float, lo: float = 70.0, hi: float = 180.0) -> float:
+    if not np.isfinite(b) or b <= 0:
+        return 120.0                  # silence / no beats: the loop below would never end
     while b < lo:
         b *= 2
     while b > hi:
@@ -487,14 +489,14 @@ def key_from_user(name: str, auto: Optional[dict]) -> dict:
 # ---- key: templates-v2 ------------------------------------------------------------------------
 # Major/minor chroma templates (index 0 = tonic) and a bias for minor, learned by logistic regression on the features of
 # key_features(): GiantSteps key (200 EDM previews) + GTZAN (837 clips, Lerch key labels). 5-fold cross-validated MIREX
-# score (unseen tracks): EDM 0.669 (59 % exact), GTZAN 0.696 (63 % exact). See research/key/README.md.
+# score (unseen tracks): EDM 0.684 (60 % exact), GTZAN 0.727 (66 % exact). See research/key/README.md.
 # The features must stay exactly as in the training run: any change to key_features() needs new templates.
 KEY_TEMPLATES = {
-    "major": np.array([1.32811, -0.84988, 0.00526, -0.22023, 0.66166, -0.30551,
-                      -0.15448, 0.84881, -0.24267, -0.07127, -1.23715, 0.23737]),
-    "minor": np.array([1.18554, -0.50326, -0.27871, 0.53742, -0.16205, -0.61427,
-                      0.19499, 0.80097, -0.60961, -0.52545, 0.09873, -0.1243]),
-    "minor_bias": 1.73136,
+    "major": np.array([1.62721, -0.85901, 0.3418, -0.70929, 1.04766, -0.13621,
+                      -0.94914, 1.3475, -0.29143, -0.02102, -1.43855, 0.04048]),
+    "minor": np.array([1.08697, -0.30926, -0.25906, 0.40866, -0.00545, -0.45897,
+                      -0.2477, 0.97236, -0.41104, -0.67854, 0.18711, -0.28508]),
+    "minor_bias": 3.73954,
 }
 KEY_SR = 11025
 KEY_HOP = 1024
@@ -517,7 +519,7 @@ def key_features(y22: np.ndarray) -> tuple:
     X = np.maximum(X - ndi.uniform_filter1d(X, 36, axis=0), 0)  # whiten: keep what stands above its surroundings
     sub = X.sum(1).reshape(-1, 3).sum(0)                        # energy per third of a semitone
     k = int(np.argmax(sub))
-    X = np.roll(X, 1 - k, axis=0)
+    X = np.roll(X, 2 if k == 2 else 1 - k, axis=0)          # centre sub-bin = in tune; k=2 is 33 c flat of the next note
     c = X.reshape(-1, 12, 3, X.shape[1]).sum(0).sum(1)          # (12, frames)
     c = (c * c.sum(0)).sum(1)                                   # loud, tonal frames count most
     lo, mid, hi = float(sub[(k - 1) % 3]), float(sub[k]), float(sub[(k + 1) % 3])

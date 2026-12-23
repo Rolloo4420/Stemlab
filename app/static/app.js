@@ -548,7 +548,7 @@ function renderTempoKey(force) {
   const alts = (k.candidates || []).filter((c) => c.name !== k.name).slice(0, 2).map((c) => nn(c.name));
   const ks = $('keySub'); ks.textContent = ''; ks.classList.toggle('unsure', !!k.uncertain);
   if (k.user_set) ks.append(h('span', { class: 'chip keyset', text: 'set by you' }), ` detected ${nn(k.auto_name || '—')}`);
-  else if (k.uncertain) ks.append(h('span', { class: 'chip notsure', id: 'keyNotSure', title: 'The detected key is nearly tied with its relative major/minor. Pick the right one from the menu if you know it.', text: 'not sure' }), ` · or ${alts.slice(0, 1).join(', ') || nn(k.relative)}`);
+  else if (k.uncertain) ks.append(h('span', { class: 'chip notsure', id: 'keyNotSure', title: 'Another key is almost as likely (often the relative major/minor). Pick the right one from the menu if you know it.', text: 'not sure' }), ` · or ${alts.slice(0, 1).join(', ') || nn(k.relative)}`);
   else ks.textContent = `relative ${nn(k.relative)} · alt ${nn(k.runner_up)}`;
   if (Math.abs(k.tuning_cents || 0) >= 10) ks.append(h('div', { id: 'keyTuning', text: `Tuning ${k.tuning_cents > 0 ? '+' : ''}${Math.round(k.tuning_cents)} cents` }));
   $('confBar').style.width = Math.round(k.confidence * 100) + '%';
