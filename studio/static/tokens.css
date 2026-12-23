@@ -1,0 +1,114 @@
+/* StemLab design tokens.
+   1) Motion scale copied from transitions-polish (_root.css) — durations, easings, distances, scales, blur.
+   2) StemLab tokens: colour (dark default, light via [data-theme=light] only), spacing, radius, type.
+   This is the ONLY file that may contain literal px radii (guarded by tests/test_v3.py). */
+:root {
+  /* Durations */
+  --duration-stagger: 40ms;  /* per-item stagger offset */
+  --duration-micro: 80ms;  /* tooltip/path delay, shake segment, large stagger */
+  --duration-quick: 150ms;  /* modal/dropdown close, text swap, tooltip appear */
+  --duration-fast: 250ms;  /* icon swap, dropdown/modal open, tabs sliding, page slide */
+  --duration-medium: 350ms;  /* panel close, toast close */
+  --duration-slow: 400ms;  /* panel open, skeleton content reveal, input clear */
+  --duration-very-slow: 500ms;  /* emphasis moments, badge appear, text reveal, success check */
+  /* Easings */
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);  /* modal/dropdown/panel open + close, page slide, resize, position change */
+  --ease-in-out: ease-in-out;  /* icon swap, text swap, text reveal, skeleton reveal */
+  --ease-out: ease-out;  /* tooltip open / close */
+  --ease-linear: linear;  /* shimmer, skeleton pulse, spinner */
+  --ease-bounce: cubic-bezier(0.34, 1.36, 0.64, 1);  /* badge pop open */
+  --ease-bounce-strong: cubic-bezier(0.34, 3.85, 0.64, 1);  /* bouncy hover-out (avatar return) */
+  /* Distances */
+  --distance-micro: 4px;  /* text swap */
+  --distance-small: 6px;  /* error shake (small segment) */
+  --distance-base: 8px;  /* badge diagonal reveal, page slide, error shake (large segment) */
+  --distance-medium: 12px;  /* text reveal */
+  --distance-large: 30px;  /* check badge appear */
+  /* Scales */
+  --scale-large: 0.96;  /* modal open / close */
+  --scale-medium: 0.97;  /* dropdown open */
+  --scale-small: 0.98;  /* tooltip open */
+  --scale-tiny: 0.99;  /* dropdown close */
+  /* Blur */
+  --blur-small: 2px;  /* panel reveal, icon swap, text swap, skeleton reveal, number pop-in */
+  --blur-medium: 3px;  /* page slide, text reveal */
+  --blur-large: 8px;  /* success check open */
+}
+
+/* ---- spacing, radius, type (theme independent) */
+:root {
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+
+  /* Nested corner radii: inner = outer - padding - border, never below half the outer (nested-corner-radii skill).
+     One formula, repeated once per nesting level:  .panel > .card > .tile > .btn / .chip / key  */
+  --bw: 1px;
+  --r-panel: 22px;   --pad-panel: 12px;
+  --r-card: max(calc(var(--r-panel) - var(--pad-panel) - var(--bw)), calc(var(--r-panel) / 2));
+  --pad-card: 10px;
+  --r-tile: max(calc(var(--r-card) - var(--pad-card) - var(--bw)), calc(var(--r-card) / 2));
+  --pad-tile: 4px;
+  --r-ctl: max(calc(var(--r-tile) - var(--pad-tile) - var(--bw)), calc(var(--r-tile) / 2), 4px);
+  --r-pill: 999px;
+  --r-btn: 10px;     /* standalone controls far from any edge keep their own radius */
+  --r-key: max(calc(var(--r-tile) - 4px - var(--bw)), calc(var(--r-tile) / 2));
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fs-xs: 11px; --fs-sm: 12px; --fs-base: 14px; --fs-md: 16px; --fs-lg: 20px; --fs-xl: 28px; --fs-hero: 44px;
+
+  --glass-blur: 18px;
+}
+
+/* ---- colour: dark (default) */
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0a0c11;
+  --surface: #131620;          /* panel */
+  --surface-2: #1a1e2a;        /* card */
+  --surface-3: #232838;        /* tile */
+  --surface-solid: #161a24;    /* glass fallback */
+  --glass: rgba(22, 26, 36, 0.72);
+  --line: #2c3243;
+  --line-strong: #444c63;
+  --text: #eef0f6;
+  --text-2: #a9b0c3;           /* muted */
+  --accent: #4cc2ff;
+  --accent-ink: #04141f;       /* text on accent */
+  --accent-soft: rgba(76, 194, 255, 0.14);
+  --ok: #4bdc8b; --warn: #f5c542; --bad: #ff7b7b;
+  --warn-bg: rgba(245, 197, 66, 0.1); --bad-bg: rgba(255, 123, 123, 0.1);
+  --wave-bg: #0d1017;
+  --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(4, 5, 9, 0.66);
+  --stem-drums: #ff7f86; --stem-bass: #ffa24d; --stem-midbass: #f2d23f; --stem-pad: #4fdc93; --stem-chords: #3fd9c2; --stem-guitar: #b4e05a; --stem-piano: #8f9bff;
+  --stem-melody: #58c1ff; --stem-vocals: #bc92ff; --stem-sfx: #ff7cc8; --stem-original: #aab4c8;
+}
+/* ---- colour: light */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eef0f5;
+  --surface: #ffffff;
+  --surface-2: #f4f5f9;
+  --surface-3: #e8eaf1;
+  --surface-solid: #ffffff;
+  --glass: rgba(255, 255, 255, 0.74);
+  --line: #d6dae5;
+  --line-strong: #aab1c4;
+  --text: #14171f;
+  --text-2: #4d5568;
+  --accent: #006db3;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(0, 109, 179, 0.1);
+  --ok: #12783f; --warn: #8a5f00; --bad: #b3202d;
+  --warn-bg: rgba(138, 95, 0, 0.1); --bad-bg: rgba(179, 32, 45, 0.08);
+  --wave-bg: #f4f5f9;
+  --shadow: 0 10px 40px rgba(20, 30, 60, 0.16);
+  --scrim: rgba(20, 24, 36, 0.4);
+  --stem-drums: #c02a37; --stem-bass: #9e4f00; --stem-midbass: #806400; --stem-pad: #0c7240; --stem-chords: #076a5d; --stem-guitar: #3f5a06; --stem-piano: #2c37a0;
+  --stem-melody: #0a68ad; --stem-vocals: #7339cc; --stem-sfx: #ae1f79; --stem-original: #55607a;
+}
+/* piano keys: solid, saturated fills; each >= 3:1 against an unused white key (#ffffff), same in both themes (guarded by tests/test_v3.py) */
+:root {
+  --key-drums: #e0323f; --key-bass: #d2650a; --key-midbass: #a98300; --key-pad: #14914f; --key-chords: #0f9d8a; --key-guitar: #6a9a14; --key-piano: #4b5ce0;
+  --key-melody: #2a7fd6; --key-vocals: #8d4fe6; --key-sfx: #d92f9b;
+}
