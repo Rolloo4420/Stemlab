@@ -294,15 +294,6 @@ def _in_process(kind, payload, on_state, cancelled, hook=None):
 jobrunner.run_in_worker = _in_process
 
 
-def low_memory_blocks():
-    """Shorter DSP blocks than the desktop's low-memory ones: this worker runs beside the network. The blocks have 4 s of
-    context on both sides, longer than every kernel, so the result is the same."""
-    separation.BLOCK_S = (separation.BLOCK_S[0], 10.0)
-
-
-low_memory_blocks()
-
-
 def load(job_id):
     """The decoded mix (2, N) of a job, kept for the run that follows."""
     PRE.clear()
