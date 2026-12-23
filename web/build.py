@@ -120,7 +120,7 @@ def main() -> None:
     html = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     html = re.sub(r'"/static/([^"]+)"', lambda m: f'"static/{m.group(1)}?v={ver}"', html)
     head = f'<link rel="stylesheet" href="web.css?v={ver}">\n</head>'
-    boot = (f'<script>window.STEMLAB_WEB = {json.dumps(cfg)};</script>\n<script src="web.js?v={ver}"></script>\n'
+    boot = (f'<script>window.STEMLAB_WEB = {json.dumps(cfg)};</script>\n<script src="library.js?v={ver}"></script>\n<script src="web.js?v={ver}"></script>\n'
             f'<script src="static/piano.js?v={ver}"></script>')
     html = html.replace("</head>", head, 1)
     html, n = re.subn(r'<script src="static/piano\.js[^"]*"></script>', lambda m: boot, html)

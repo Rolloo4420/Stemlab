@@ -217,7 +217,7 @@ const ops = {
   },
   async run(m) {                              // the separation's results go into Python, then the desktop job runs
     held = m.sources || null;
-    const dir = await self.openStore(m.session, m.job, m.seconds * 44100 * 6 * 8);
+    const dir = await self.openStore(m.library ? null : m.session, m.job, m.seconds * 44100 * 6 * 8);
     outputs = {};
     for (const sid of STEMS) outputs[sid] = await self.scratchFile(dir, sid + '.wav');
     if (held) {
@@ -232,15 +232,16 @@ const ops = {
       if (m.split) bridge.precomputed(split.peak);
     }
     const pub = JSON.parse(bridge.run(m.job, JSON.stringify(m.warnings || [])));
-    const stems = {};
+    const stems = {}, inSong = {};              // inSong: the stems that are in the saved song's folder already
     for (const sid of STEMS) {
+      if (pub.status === 'done' && m.library && dir && outputs[sid].onDisk()) inSong[sid] = sid + '.wav';
       if (pub.status === 'done') stems[sid] = await outputs[sid].blob();
       else await outputs[sid].remove();
     }
     await dropSplit();
     held = outputs = null;
     pub.wasm_mb = Math.round(py._module.HEAPU8.length / 1048576);
-    return { pub, stems };
+    return { pub, stems, inSong };
   },
 };
 

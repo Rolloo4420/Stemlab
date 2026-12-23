@@ -60,7 +60,7 @@
     await call({ op: 'restore', job: j.pub.id, files: j.saved });    // the small files; audio is lent per request
     pyHeld = j; j.gen = pyGen;
   }
-  async function keep(j) { j.saved = await call({ op: 'dump', job: j.pub.id }); }
+  async function keep(j) { j.saved = await call({ op: 'dump', job: j.pub.id }); persist(j); }
   function onPyEvent(m) {
     const d = m.data, j = jobs.get(d.id);
     if (!j || j.pub.status === 'cancelled') return;
@@ -359,10 +359,64 @@
     jobs.set(pub.id, j);
     return j;
   }
+  /* ---------------- saved songs (library.js) */
+  const lib = window.STEMLAB_LIBRARY;
+  const note = (text, kind) => { if (typeof toast === 'function') toast(text, kind || 'warn'); else console.warn(text); };
+  const libReady = lib.open().then((found) => {
+    for (const { meta, stems, saved, original } of found) {
+      const written = {};
+      for (const [sid, blob] of stems) written[sid] = { name: meta.stems[sid], blob };
+      jobs.set(meta.id, { pub: meta.pub, stems, saved, file: original, lossy: meta.lossy, engine: meta.engine, written, hasOriginal: true, persisted: true });
+    }
+    showStorage();
+  });
+  function showStorage() {
+    const host = document.getElementById('recentCard');
+    if (!host) return;
+    let el = document.getElementById('webStorage');
+    if (!el) {
+      el = document.createElement('div'); el.id = 'webStorage'; el.className = 'note';
+      el.append(document.createElement('span'), ' ');
+      const sel = document.createElement('select'); sel.id = 'webLimit'; sel.setAttribute('aria-label', 'Storage for saved songs');
+      for (const gb of [1, 3, 6, 12]) sel.add(new Option(`keep up to ${gb} GB`, gb));
+      sel.value = String(lib.limit() / 1e9);
+      sel.addEventListener('change', () => { localStorage.setItem('stemlab.web.limit', sel.value); makeRoom(0, []).then(showStorage); });
+      el.append(sel); host.append(el);
+    }
+    el.querySelector('select').hidden = !lib.ok;
+    el.querySelector('span').textContent = lib.ok
+      ? `Songs are saved in this browser: ${(lib.total() / 1e9).toFixed(2)} GB used. When full, the oldest is removed.`
+      : 'This window cannot save songs (a private window?): they are gone when the tab is closed.';
+  }
+  const openSong = () => (typeof S !== 'undefined' && S.jobId) || '';
+  async function makeRoom(need, keepIds) {
+    let gone = await lib.surplus(need, [...keepIds, openSong()]);
+    if (!gone.length) return;
+    for (const [id] of gone) { await lib.remove(id); jobs.delete(id); }
+    note(`Storage for saved songs is full: removed ${gone.map((g) => '"' + g[1] + '"').join(', ')} (the oldest).`);
+    if (typeof loadRecent === 'function') loadRecent();
+  }
+  function persist(j) {                                    // in order, one save of a song at a time
+    if (!lib.ok || j.pub.status !== 'done') return;
+    lib.saving++;
+    j.saving = (j.saving || Promise.resolve()).then(async () => {
+      if (!jobs.has(j.pub.id)) return;                     // deleted meanwhile
+      try {
+        await lib.save(j);
+        j.persisted = true;
+        await makeRoom(0, [j.pub.id]);
+      } catch (e) {
+        await lib.remove(j.pub.id);
+        j.persisted = false; j.written = {}; j.hasOriginal = false;
+        note(`"${j.file.name}" could not be saved for later (${e.message}). Export what you need before closing the tab.`);
+      }
+      showStorage();
+    }).finally(() => { lib.saving--; });
+  }
   /* memory: finished songs stay (playable, exportable) while together they are short; the oldest go first */
   const KEEP_SECONDS = 9 * 60;
   async function evict(next) {
-    const done = [...jobs.values()].filter((o) => o !== next && !['queued', 'running'].includes(o.pub.status));
+    const done = [...jobs.values()].filter((o) => o !== next && !o.persisted && !['queued', 'running'].includes(o.pub.status));
     const forget = (old) => { jobs.delete(old.pub.id); discard(old.pub.id); };
     let total = next.pub.duration + done.reduce((t, o) => t + (o.pub.duration || 0), 0);
     for (const old of done) {
@@ -415,19 +469,24 @@
         const why = total > timeLimit() ? `This song needs about ${clock(total)} on this computer, more than ${clock(timeLimit())}` : `To finish this song within ${clock(timeLimit())}`;
         j.pub.warnings = [...(j.pub.warnings || []), `${why}: the last part was separated with less overlap between chunks.`];
       }
-      const { pub, stems } = await call({ op: 'run', session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
+      await libReady;
+      if (lib.ok) { lib.lock(j.pub.id); await makeRoom(j.pub.duration * 44100 * 4 * 10, [j.pub.id]); }
+      const { pub, stems, inSong } = await call({ op: 'run', library: lib.ok, session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
         .catch((e) => { if (j.pub.status !== 'cancelled') killPython(e); throw e; });   // Python errors are caught inside: this is a crash
       lap('python_s');
       if (pub.status === 'done' && j.engine !== 'quick' && pub.duration > 60) localStorage.setItem('stemlab.web.after', ((performance.now() - after) / 1000 / pub.duration).toFixed(3));
       if (pub.status === 'done') {
         stage(j, 0.99, 'Finishing');
         for (const [name, blob] of Object.entries(stems)) j.stems.set(name, blob);
-        await keep(j);
+        j.written = {}; j.hasOriginal = false;
+        for (const [sid, name] of Object.entries(inSong)) j.written[sid] = { name, blob: stems[sid] };
+        j.saved = await call({ op: 'dump', job: j.pub.id });
         const fresh = queue.length === 0;
         if (fresh) { killPython(new Error('restart')); startPython(); }       // gives the analysis memory back
       }
       pub.has_original = true;
       j.pub = pub;
+      if (pub.status === 'done') persist(j); else lib.remove(j.pub.id);
       times.total_s = (performance.now() - t0) / 1000;
       window.STEMLAB_TIMES = { ...times, ...j.how };
       if (pub.status === 'done' && j.engine !== 'quick') localStorage.setItem('stemlab.web.speed', (times.total_s / pub.duration).toFixed(3));
@@ -467,6 +526,7 @@
       const d = +u.searchParams.get('duration') || 210;
       return reply(200, { seconds: { standard: d * speed() + 4, fast: d * speed() + 4, quick: d * 0.35 + 4 }, device: 'cpu', measured: !!localStorage.getItem('stemlab.web.speed') });
     }
+    await libReady;                                                  // the saved songs come first
     if (path === '/api/jobs' && method === 'POST') {
       try {
         if (!supported) throw new Error('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
@@ -493,6 +553,9 @@
       if (running) return reply(409, { detail: 'Job is running' });
       jobs.delete(m[1]);
       discard(m[1]);
+      await (j.saving || null);
+      await lib.remove(m[1]);
+      showStorage();
       return reply(200, { ok: true });
     }
     if (rest === '/retry') {                          // the upload is still here: run it again
@@ -578,11 +641,12 @@
     sel.addEventListener('change', () => localStorage.setItem('stemlab.web.power', sel.value));
     label.append(sel); host.insertBefore(label, before);
   }
-  window.addEventListener('beforeunload', (e) => { if (active) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', (e) => { if (active || lib.saving) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('DOMContentLoaded', async () => {
     if (!supported) return status('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
     powerChoice();
     cleanStorage();
+    libReady.then(showStorage);
     if (!(await isolate())) startPython();              // warm up while the user picks a file
   });
 })();

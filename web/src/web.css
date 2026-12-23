@@ -2,3 +2,5 @@
 #revealBtn, #exGo, #exDest, #deviceChip, .draghandle, #aiDrumsBtn, label.chk:has(input[value="mp3"]), #qualityLbl, #quality { display: none !important; }
 .t-toast .btn { display: none !important; }
 #webStatus { margin-top: 8px; }
+#webStorage { margin-top: 8px; }
+#webStorage select { font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; padding: 1px 6px; }

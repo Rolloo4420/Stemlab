@@ -1,6 +1,6 @@
 /* Drop a file into the built page, wait for the analysis, check the results, try splits and exports.
    usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private] [--no-sw]
-          [--heavy: also every stem transposed]
+          [--heavy: also every stem transposed] [--no-storage: the page is refused disk storage, as in a private window]
           [--workers=N] [--threads=N] [--overlap=0|1]        (needs playwright)
    A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
    Exit code 1 when something that should work did not. */
@@ -35,6 +35,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   const browser = profile ? await type.launchPersistentContext(profile, { ...options, ...channel }) : await type.launch(channel);
   const page = await browser.newPage(profile ? {} : options);
   const problems = [];
+  if (flags.includes('--no-storage')) await page.addInitScript(() => { navigator.storage.getDirectory = () => Promise.reject(new DOMException('refused', 'SecurityError')); });
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'debug') console.log('  ' + m.text()); if (['error', 'warning'].includes(m.type())) problems.push(m.type() + ': ' + m.text()); });
   page.on('dialog', (d) => { problems.push('dialog: ' + d.message()); console.log('dialog: ' + d.message()); d.dismiss(); });
@@ -141,6 +142,37 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
       phase('splits');
       result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?stems=drums,kick,snare,hats,lead,backing`)));
       phase('export_parts');
+    }
+    /* saved songs: still there after a reload, the oldest goes at the storage limit, delete removes for good */
+    if (flags.includes('--no-storage')) {
+      result.note = await page.evaluate(() => (document.getElementById('webStorage') || {}).textContent || '');
+      if (!/cannot save songs/.test(result.note)) problems.push('no note about songs not being saved: ' + result.note);
+    } else if (!flags.includes('--no-extras') && !flags.includes('--private')) {
+      const reload = async () => { await page.waitForFunction(() => window.STEMLAB_LIBRARY.saving === 0, null, { timeout: 60000 }); await page.reload(); await page.waitForTimeout(2500); return page.evaluate(async () => (await (await fetch('/api/jobs')).json()).map((j) => [j.id, j.status, j.filename])); };
+      const saved = result.saved = {};
+      saved.after_reload = await reload();
+      if (saved.after_reload.length !== 1 || saved.after_reload[0][1] !== 'done') problems.push('saved song missing after a reload: ' + JSON.stringify(saved.after_reload));
+      else {
+        await page.locator('#recentList .t-row-inner').first().click();
+        await page.waitForFunction(() => S.stemsRendered && !S.loadingStems && Object.keys(S.buffers).length > 7, null, { timeout: 60000 });
+        saved.rows = await page.locator('#stems > *').count();
+        saved.sub_stems = await page.evaluate(() => (S.info.sub_stems || []).map((x) => x.id));
+        saved.key = await page.evaluate(() => { const e = document.getElementById('keyBig'); return e.dataset.v || e.textContent; });
+        saved.download = await save(() => page.evaluate((id) => { const a = document.createElement('a'); a.href = `/api/jobs/${id}/export?stems=drums,kick,bass`; a.download = ''; document.body.append(a); a.click(); a.remove(); }, job.id));
+        await page.screenshot({ path: path.join(out, 'saved.png') });
+        if (saved.rows !== 8 || !saved.sub_stems.includes('kick') || !/ 6 files| 7 files|[0-9] files/.test(saved.download)) problems.push('saved song incomplete: ' + JSON.stringify(saved));
+        await page.evaluate(() => localStorage.setItem('stemlab.web.limit', '0.000001'));     // only the newest fits
+        await page.setInputFiles('#fileInput', song);
+        await page.selectOption('#engine', 'quick');
+        await page.click('#startBtn');
+        await page.waitForSelector('text=/removed ".*" \\(the oldest\\)/', { timeout: limit * 1000 }).catch(() => problems.push('no message about the removed song'));
+        saved.after_limit = await reload();
+        if (saved.after_limit.length !== 1 || saved.after_limit[0][0] === job.id) problems.push('storage limit: ' + JSON.stringify(saved.after_limit));
+        else await page.evaluate(async (id) => { await fetch('/api/jobs/' + id, { method: 'DELETE' }); localStorage.removeItem('stemlab.web.limit'); }, saved.after_limit[0][0]);
+        saved.after_delete = await reload();
+        if (saved.after_delete.length) problems.push('deleted song still listed: ' + JSON.stringify(saved.after_delete));
+      }
+      phase('saved_songs');
     }
   } else await page.screenshot({ path: path.join(out, 'failed.png') });
   clearInterval(sampler); result.peak_MB_session = mem;
