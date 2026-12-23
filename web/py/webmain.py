@@ -7,10 +7,12 @@ import inspect
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import types
 import urllib.parse
+import uuid
 
 import js
 import numpy as np
@@ -49,7 +51,9 @@ cf.ThreadPoolExecutor = _SyncPool
 
 
 def _start(self):
-    if self.name not in ("stemlab-worker", "stemlab-warmup"):       # the queue is driven by the page
+    # not the queue worker / warm-up (the page drives the queue), nor run_job's "first look": without a second thread it
+    # would only repeat the tempo and key analysis
+    if self.name not in ("stemlab-worker", "stemlab-warmup") and getattr(self._target, "__name__", "") != "first_look":
         self.run()
 
 
@@ -111,29 +115,16 @@ _load_audio = separation.load_audio
 separation.load_audio = lambda p: CACHE.pop(str(p)) if str(p) in CACHE else _load_audio(p)
 
 
-def _emit(kind, data, files=None):
-    js.emit(kind, json.dumps(data), files)
-
-
 def _in_process(kind, payload, on_state, cancelled, hook=None):
     final = {}
-    sent = [False]
 
     def post(tag, state):
         if tag == "end":
             final.update(state)
             return
         on_state(state)
-        if kind != "job":
-            return
-        job = server.JOBS[payload["job"]["id"]]
-        if job.get("stems_ready") and not sent[0]:
-            sent[0] = True
-            d = server.WORKSPACE / job["id"]
-            files = {s: str(server._stem_path(d, s)) for s, _ in separation.STEMS}
-            from pyodide.ffi import to_js
-            js.emit("stems", json.dumps({"id": job["id"]}), to_js(list(files.items())))
-        _emit("state", server._public(job))
+        if kind == "job":
+            js.emit("state", json.dumps(server._public(server.JOBS[payload["job"]["id"]])))
 
     stop = types.SimpleNamespace(is_set=lambda: False)
     {"job": jobrunner.run_job, "split": jobrunner.run_split}[kind](payload, post, stop)
@@ -169,13 +160,50 @@ def run(job_id):
     return json.dumps(server._public(job))
 
 
+MAIN_STEMS = {separation.STEM_FILES[s]: s for s, _ in separation.STEMS}
+
+
+def dump(job_id):
+    """The finished job's files, so that the page can end this worker (and give its memory back) and restore them later.
+    Returns {"stems": {stem id: path}, "files": {relative path: path}}; the upload itself stays with the page."""
+    d = server.WORKSPACE / job_id
+    out = {"stems": {}, "files": {}}
+    for f in d.rglob("*"):
+        rel = f.relative_to(d).as_posix()
+        if not f.is_file() or rel.startswith(("input.", "cache/")):
+            continue
+        if f.parent.name == "stems" and f.name in MAIN_STEMS:
+            out["stems"][MAIN_STEMS[f.name]] = str(f)
+        else:
+            out["files"][rel] = str(f)
+    return json.dumps(out)
+
+
+def forget_one(job_id):
+    server.JOBS.pop(job_id, None)
+    server._forget_splits(job_id)
+    shutil.rmtree(server.WORKSPACE / job_id, ignore_errors=True)
+
+
+def forget(keep):
+    """Only one finished job is held in this worker at a time."""
+    for d in server.WORKSPACE.iterdir():
+        if d.name != keep:
+            forget_one(d.name)
+
+
 def cleanup(path):
     fastapi.run_background(path)
 
 
-def request(method, url, body, upload_name, lossy):
+def request(method, url, body, upload_name, lossy, job_id=""):
     u = urllib.parse.urlsplit(url)
     query = dict(urllib.parse.parse_qsl(u.query))
+    if job_id:                                        # "Retry": the page uploads the file again under the same job id
+        forget_one(job_id)
+        server.uuid = types.SimpleNamespace(uuid4=lambda: types.SimpleNamespace(hex=job_id))
+    else:
+        server.uuid = uuid
     try:
         files = None
         if upload_name:

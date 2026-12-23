@@ -8,24 +8,29 @@ async function init(m) {
   await py.loadPackage(m.packages.map((p) => (p.endsWith('.whl') ? m.base + 'vendor/wheels/' + p : p)), { messageCallback: () => {} });
   const zip = await (await fetch(m.base + 'py.zip')).arrayBuffer();
   py.unpackArchive(zip, 'zip', { extractDir: '/site' });
-  self.emit = (kind, json, files) => {
-    const msg = { event: kind, data: JSON.parse(json) };
-    if (files) {
-      msg.files = {};
-      const map = files.toJs ? files.toJs() : files;
-      for (const [name, path] of map) msg.files[name] = py.FS.readFile(path);
-    }
-    postMessage(msg, msg.files ? Object.values(msg.files).map((a) => a.buffer) : []);
-  };
+  self.emit = (kind, json) => postMessage({ event: kind, data: JSON.parse(json) });
   py.runPython("import sys; sys.path.insert(0, '/site')");
   bridge = py.pyimport('webmain');
 }
 
 const ops = {
   init,
+  dump(m) {                                   // the job's files, as Blobs
+    const paths = JSON.parse(bridge.dump(m.job)), out = { stems: {}, files: {} };
+    for (const kind of m.stems ? ['stems', 'files'] : ['files']) for (const [name, path] of Object.entries(paths[kind])) out[kind][name] = new Blob([py.FS.readFile(path)]);
+    return out;
+  },
+  async restore(m) {
+    bridge.forget(m.job);
+    for (const [rel, blob] of Object.entries(m.files)) {
+      const path = `/work/jobs/${m.job}/${rel}`;
+      py.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+      py.FS.writeFile(path, new Uint8Array(await blob.arrayBuffer()));
+    }
+  },
   request(m) {
     if (m.upload) py.FS.writeFile('/tmp/upload', new Uint8Array(m.upload.data));
-    const r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy)));
+    const r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || ''));
     if (r.file) { r.data = py.FS.readFile(r.file); bridge.cleanup(r.file); }
     return r;
   },

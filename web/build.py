@@ -28,6 +28,16 @@ PYODIDE_CORE = ["pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_st
 ORT = ["ort.wasm.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"]
 
 
+# wording in app.js that only fits the installed app
+WORDING = [
+    ("'The AI model is downloaded on first use (internet needed once, about 42 MB; High about 169 MB). If anything fails StemLab falls back to a simpler engine, with a warning.'",
+     "'Everything runs in this browser: your audio is never uploaded. The first visit downloads about ' + window.STEMLAB_WEB.firstVisitMB + ' MB.'"),
+    ("'Split into Lead and Backing vocals. Uses the karaoke AI model when available (first use downloads ~913 MB from GitHub), otherwise an approximate centre / sides split.'",
+     "'Split into Lead and Backing vocals: an approximate centre / sides split.'"),
+    ("(the AI karaoke model could not be loaded)", "(the browser version has no AI karaoke model)"),
+]
+
+
 def sha256(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -90,6 +100,12 @@ def main() -> None:
             z.write(f, str(f.relative_to(WEB / "py")))
     for f in (ROOT / "app/static").iterdir():
         shutil.copy(f, DIST / "static" / f.name)
+    js = (DIST / "static/app.js").read_text(encoding="utf-8")
+    for old, new in WORDING:
+        if old not in js:
+            print("warning: app.js wording changed, not replaced:", old[:60])
+        js = js.replace(old, new)
+    (DIST / "static/app.js").write_text(js, encoding="utf-8")
     for f in (WEB / "src").iterdir():
         shutil.copy(f, DIST / f.name)
     shutil.copy(ROOT / "THIRD_PARTY_NOTICES.md", DIST)

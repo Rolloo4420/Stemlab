@@ -21,9 +21,10 @@
   const supported = typeof WebAssembly === 'object' && typeof Worker === 'function' && typeof BigInt === 'function' && !!(window.AudioContext || window.webkitAudioContext) && !!window.crypto;
 
   /* ---------------- Python worker */
-  let pyw = null, pyReady = null, pySeq = 0;
+  let pyw = null, pyReady = null, pySeq = 0, pyGen = 0, pyHeld = null;     // pyHeld: the finished job whose files are in the worker
   const pending = new Map();
   function startPython() {
+    pyGen++; pyHeld = null;
     pyw = new Worker(BASE + 'pyworker.js', { type: 'module' });
     pyw.onmessage = (e) => {
       const m = e.data;
@@ -47,18 +48,29 @@
   }
   function killPython(reason) {
     if (pyw) pyw.terminate();
-    pyw = null; pyReady = null;
+    pyw = null; pyReady = null; pyHeld = null;
     pending.forEach((p) => p.reject(reason)); pending.clear();
-    jobs.forEach((j) => { if (j !== active) j.gone = true; });       // its files lived in that worker
+  }
+  /* Finished jobs live in the page (Blobs). Python gets one back when it is asked to do something with it. */
+  const STEM_IDS = ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx'];
+  async function hydrate(j) {
+    if (!j.saved || (pyHeld === j && j.gen === pyGen)) return;
+    const files = { ...j.saved };
+    STEM_IDS.forEach((s, i) => { if (j.stems.has(s)) files[`stems/0${i + 1}_${s}.wav`] = j.stems.get(s); });
+    await call({ op: 'restore', job: j.pub.id, files });
+    pyHeld = j; j.gen = pyGen;
+  }
+  async function keep(j, stems = true) {
+    const d = await call({ op: 'dump', job: j.pub.id, stems });
+    j.saved = d.files;
+    for (const [name, blob] of Object.entries(d.stems)) j.stems.set(name, blob.slice(0, blob.size, 'audio/wav'));
   }
   function onPyEvent(m) {
     const d = m.data, j = jobs.get(d.id);
-    if (!j) return;
-    if (m.event === 'stems') {
-      for (const [name, bytes] of Object.entries(m.files)) j.stems.set(name, new Blob([bytes], { type: 'audio/wav' }));
-    } else if (m.event === 'state' && j.pub.status !== 'cancelled') {
-      j.pub = d; j.pub.eta_s = eta(j);
-    }
+    if (!j || j.pub.status === 'cancelled') return;
+    // stems are offered to the player only once Python has finished and freed its memory (a 5 min song needs both)
+    j.pub = { ...d, status: 'running', stems_ready: false, stems_info: undefined, has_original: true, eta_s: null };
+    j.pub.eta_s = eta(j);
   }
 
   /* ---------------- separation workers */
@@ -92,12 +104,21 @@
     modelBytes = buf;
     return buf;
   }
-  function workerCount(chunks) {
-    const q = +new URLSearchParams(location.search).get('workers');
-    if (q) return Math.min(q, chunks);
-    const cores = navigator.hardwareConcurrency || 4, mem = navigator.deviceMemory;    // Firefox / Safari: no deviceMemory
-    const cap = mem && mem < 8 ? 2 : (mem >= 8 && cores >= 12 ? 4 : 3);
-    return Math.max(1, Math.min(cap, cores - 1, chunks));
+  /* Each copy of the model needs about 1.4 GB while it runs. Threads share one copy (needs the service worker's
+     headers); without them every core needs its own copy. */
+  const power = () => localStorage.getItem('stemlab.web.power') || 'normal';
+  function plan() {
+    const q = new URLSearchParams(location.search), cores = navigator.hardwareConcurrency || 4, iso = self.crossOriginIsolated;
+    const mode = power();
+    let workers, threads;
+    if (iso) {
+      workers = mode === 'fast' && cores >= 8 ? 2 : 1;
+      threads = mode === 'low' ? Math.min(2, cores) : Math.max(1, Math.min(4, Math.floor(cores / workers)));
+    } else {
+      workers = mode === 'low' ? 1 : mode === 'fast' ? Math.min(4, cores) : Math.min(2, cores);
+      threads = 1;
+    }
+    return { workers: +q.get('workers') || workers, threads: +q.get('threads') || threads };
   }
   /* the chunking and crossfade of app/scnet.py */
   function chunkStarts(n) {
@@ -116,7 +137,7 @@
     }
     return w;
   }
-  async function separate(j, L, R) {
+  async function separate(j, L, R, only) {
     const n = L.length;
     const out = [...Array(SOURCES)].map(() => [new Float32Array(n), new Float32Array(n)]);
     let sum = 0, sq = 0, silent = true;
@@ -125,7 +146,7 @@
     for (let i = 0; i < n; i++) { const v = (L[i] + R[i]) / 2 - mu; sq += v * v; }
     const sd = Math.sqrt(sq / n);
     if (sd < 1e-7 || silent) return out;
-    const starts = chunkStarts(n), length = Math.min(n, CHUNK), count = workerCount(starts.length);
+    const starts = chunkStarts(n), length = Math.min(n, CHUNK), p = plan(), count = Math.min(only || p.workers, starts.length);
     const weight = new Float32Array(n);
     for (const a of starts) { const w = chunkWindow(a, length, n); for (let i = 0; i < length; i++) weight[a + i] += w[i]; }
     const bytes = await model((t) => stage(j, 0.01, 'Separating: ' + t));
@@ -162,7 +183,7 @@
             }
             feed(w);
           };
-          w.postMessage({ op: 'init', base: BASE, model: bytes });
+          w.postMessage({ op: 'init', base: BASE, model: bytes, threads: p.threads });
         }
       });
     } finally { workers.forEach((w) => w.terminate()); j.stopSep = null; }
@@ -200,16 +221,28 @@
     for (let k = 0; k < c; k++) for (let i = 0; i < n; i++) data[i * c + k] = chans[k][i];
     return out;
   }
-  async function addJob(file, fields) {
+  async function addJob(file, fields, jobId) {
     const lossy = LOSSY.test(file.name);
     const data = lossy ? await decode(file) : await file.arrayBuffer();
-    const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy } }, [data]);
+    const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy }, jobId }, [data]);
     if (r.status >= 400) throw new Error(JSON.parse(r.text).detail);
     const pub = JSON.parse(r.text).jobs[0];
     pub.has_original = true;
     const j = { pub, stems: new Map(), file, lossy, engine: fields.engine, sent: Date.now() };
     jobs.set(pub.id, j);
     return j;
+  }
+  /* memory: finished songs stay (playable, exportable) while together they are short; the oldest go first */
+  const KEEP_SECONDS = 9 * 60;
+  async function evict(next) {
+    const done = [...jobs.values()].filter((o) => o !== next && !['queued', 'running'].includes(o.pub.status));
+    const forget = (old) => jobs.delete(old.pub.id);
+    let total = next.pub.duration + done.reduce((t, o) => t + (o.pub.duration || 0), 0);
+    for (const old of done) {
+      if (total <= KEEP_SECONDS) break;
+      total -= old.pub.duration || 0;
+      forget(old);
+    }
   }
   async function pump() {
     if (active) return;
@@ -223,21 +256,32 @@
       if (j.pub.status !== 'queued') return;
       Object.assign(j.pub, { status: 'running' });
       stage(j, 0, 'Loading');
-      for (const [id, old] of jobs) if (old !== j && !['queued', 'running'].includes(old.pub.status)) {     // memory: keep one finished song
-        jobs.delete(id);
-        if (!old.gone) await call({ op: 'request', method: 'DELETE', url: '/api/jobs/' + id });
-      }
       let sources = null;
       const mix = await call({ op: 'load', job: j.pub.id });
       j.pub.duration = mix.L.length / SR;
+      await evict(j);
       lap('load_s');
-      if (j.engine !== 'quick') sources = await separate(j, mix.L, mix.R);
+      if (j.engine !== 'quick') {
+        try { sources = await separate(j, mix.L, mix.R); }
+        catch (e) {                                   // several copies of the model may not fit: try once more with one
+          if (j.pub.status === 'cancelled' || !/memory|allocation|OOM/i.test(e.message)) throw e;
+          sources = await separate(j, mix.L, mix.R, 1);
+        }
+      }
       mix.L = mix.R = null;
       lap('separate_s');
       if (j.pub.status === 'cancelled') return;
       const transfer = sources ? sources.flatMap((s) => [s[0].buffer, s[1].buffer]) : [];
-      const pub = await call({ op: 'run', job: j.pub.id, sources }, transfer);
+      const pub = await call({ op: 'run', job: j.pub.id, sources }, transfer)
+        .catch((e) => { if (j.pub.status !== 'cancelled') killPython(e); throw e; });   // Python errors are caught inside: this is a crash
       lap('python_s');
+      if (pub.status === 'done') {
+        stage(j, 0.99, 'Finishing');
+        await keep(j);
+        const fresh = queue.length === 0;
+        if (fresh) { killPython(new Error('restart')); startPython(); }       // gives the analysis memory back
+      }
+      pub.has_original = true;
       j.pub = pub;
       times.total_s = (performance.now() - t0) / 1000;
       window.STEMLAB_TIMES = times;
@@ -259,7 +303,6 @@
   function cancel(j) {
     if (!['queued', 'running'].includes(j.pub.status)) return reply(409, { detail: 'Job is not running' });
     j.pub.status = 'cancelled'; j.pub.stage = 'Cancelled'; j.pub.eta_s = null; j.pub.stems_ready = false; j.stems.clear();
-    j.cancelledHere = true;
     if (j.stopSep) j.stopSep();
     else if (j === active) killPython(new Error('cancelled'));          // Python cannot be interrupted: restart it
     return reply(200, { ok: true, status: 'cancelled' });
@@ -297,35 +340,50 @@
     if (rest === '/original.wav') return blobReply(j.lossy ? new Blob([await decode(j.file)], { type: 'audio/wav' }) : j.file, j.file.name);
     let s = rest.match(/^\/stems\/(\w+)\.wav$/);
     if (s && j.stems.has(s[1])) return blobReply(j.stems.get(s[1]), `${j.pub.name}_${s[1]}.wav`);
-    if (!rest && method === 'GET' && (running || j.gone || j.cancelledHere || j.pub.status === 'error')) return reply(200, j.pub);
-    if (j.gone) return reply(409, { detail: 'This song is no longer in memory. Drop the file again.' });
-    if (rest === '/retry') {
-      j.cancelledHere = false;
-    } else if (running && rest) return reply(409, { detail: 'Please wait until the analysis has finished.' });
+    if (!rest && method === 'GET' && (running || !j.saved)) return reply(200, j.pub);
+    if (!rest && method === 'DELETE') {
+      if (running) return reply(409, { detail: 'Job is running' });
+      jobs.delete(m[1]);
+      return reply(200, { ok: true });
+    }
+    if (rest === '/retry') {                          // the upload is still here: run it again
+      if (running || !['error', 'cancelled'].includes(j.pub.status)) return reply(409, { detail: 'Only a failed or cancelled job can be retried' });
+      try {
+        const n = await addJob(j.file, { engine: j.engine, quality: 'fast' }, j.pub.id);
+        queue.push(n); setTimeout(pump, 0);
+        return reply(200, n.pub);
+      } catch (e) { return reply(500, { detail: friendly(e.message) }); }
+    }
+    if (!j.saved) return reply(409, { detail: 'Please wait until the analysis has finished.' });
+    if (active) return reply(409, { detail: 'Please wait until the song that is being analysed has finished.' });
     try {
+      await hydrate(j);
       const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '' });
       if (r.data) return blobReply(new Blob([r.data], { type: r.type }), r.filename);
       const body = JSON.parse(r.text);
       if (r.status < 400) {
-        if (rest === '/retry') { j.pub = body; j.pub.has_original = true; j.stems.clear(); queue.push(j); setTimeout(pump, 0); }
-        else if (!rest && method === 'GET') j.pub = body;
-        else if (!rest && method === 'DELETE') jobs.delete(m[1]);
+        if (rest.startsWith('/split/')) body.warnings = [];          // the page's own note says which split this is
+        if (method === 'POST' && (rest === '/settings' || rest.startsWith('/split/'))) {     // remember what changed
+          const p = JSON.parse((await call({ op: 'request', method: 'GET', url: '/api/jobs/' + j.pub.id })).text);
+          p.has_original = true;
+          j.pub = p;
+          await keep(j, false);
+        }
       }
       return reply(r.status, body);
-    } catch (e) {
-      if (rest === '/retry' && /Unknown job/.test(e.message)) return reply(404, { detail: 'Drop the file again.' });
-      return reply(500, { detail: friendly(e.message) });
-    }
+    } catch (e) { return reply(500, { detail: friendly(e.message) }); }
   }
   window.fetch = (input, opts) => (typeof input === 'string' && input.startsWith('/api/') ? api(input, opts || {}) : realFetch(input, opts));
 
   /* download links (<a href="/api/...">): build the file here and save it */
   async function download(href) {
+    console.debug('download ' + href);
     const r = await api(href, {});
     if (!r.ok) { alert((await r.json()).detail); return; }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(await r.blob());
     a.download = decodeURIComponent(r.headers.get('x-filename'));
+    console.debug('saving ' + a.download);
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
@@ -334,9 +392,33 @@
     if (a) { e.preventDefault(); download(a.getAttribute('href')); }
   }, true);
 
+  /* the service worker takes effect from the next load: reload once, before anything has been chosen */
+  async function isolate() {
+    if (self.crossOriginIsolated || !window.isSecureContext || !navigator.serviceWorker || sessionStorage.getItem('stemlab.web.isolated')) return false;
+    try {
+      await navigator.serviceWorker.register(BASE + 'sw.js');
+      await navigator.serviceWorker.ready;
+      sessionStorage.setItem('stemlab.web.isolated', '1');
+      const input = document.getElementById('fileInput');
+      if (input && input.files.length) return false;
+      location.reload();
+      return true;
+    } catch (e) { return false; }                        // private window etc.: works without, just with more memory
+  }
+  function powerChoice() {
+    const host = document.querySelector('#uploadCard .controls'), before = host && host.querySelector('.spacer');
+    if (!before) return;
+    const label = document.createElement('label'); label.className = 'field'; label.innerHTML = '<span class="lbl">Computer use</span>';
+    const sel = document.createElement('select'); sel.id = 'webPower';
+    for (const [v, t] of [['normal', 'Normal'], ['low', 'Light: slower, least memory'], ['fast', 'Maximum: needs 16 GB']]) sel.add(new Option(t, v));
+    sel.value = power();
+    sel.addEventListener('change', () => localStorage.setItem('stemlab.web.power', sel.value));
+    label.append(sel); host.insertBefore(label, before);
+  }
   window.addEventListener('beforeunload', (e) => { if (active) { e.preventDefault(); e.returnValue = ''; } });
-  document.addEventListener('DOMContentLoaded', () => {
-    if (!supported) status('This browser is too old for StemLab. Use a current Firefox, Chrome or Safari.');
-    else startPython();                                 // warm up while the user picks a file
+  document.addEventListener('DOMContentLoaded', async () => {
+    if (!supported) return status('This browser is too old for StemLab. Use a current Firefox, Chrome or Safari.');
+    powerChoice();
+    if (!(await isolate())) startPython();              // warm up while the user picks a file
   });
 })();

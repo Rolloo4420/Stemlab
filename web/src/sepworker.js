@@ -82,7 +82,7 @@ onmessage = async (e) => {
     if (m.op === 'init') {
       importScripts(m.base + 'vendor/ort/ort.wasm.min.js');
       ort.env.wasm.wasmPaths = m.base + 'vendor/ort/';
-      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.numThreads = m.threads;
       session = await ort.InferenceSession.create(m.model, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
       postMessage({ op: 'ready' });
     } else if (m.op === 'chunk') {

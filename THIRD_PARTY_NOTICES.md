@@ -50,3 +50,30 @@ one-time model downloads (and, on a Windows computer that lacks it, Microsoft's 
 
 ## Design
 The look of the app is original. Any third-party design reference material is deliberately **not** distributed with this repository.
+
+## Browser version (`web/`)
+`web/build.py` downloads these at pinned versions (checked against `web/vendor.lock.json`) and the built site serves them
+itself. Each Python wheel is copied whole, so it carries its own licence files.
+
+| Component | Licence | Source |
+|---|---|---|
+| Pyodide 314.0.8 (Python compiled to WebAssembly) | MPL-2.0 | github.com/pyodide/pyodide |
+| CPython and its standard library (inside Pyodide) | PSF-2.0 | github.com/python/cpython |
+| onnxruntime-web 1.31.1 | MIT, Copyright (c) Microsoft Corporation | github.com/microsoft/onnxruntime |
+| librosa 1.1.0 | ISC, Copyright (c) 2013-2026 librosa development team | github.com/librosa/librosa |
+| NumPy, SciPy (with OpenBLAS), joblib, lazy_loader, pooch, pycparser | BSD-3-Clause | their PyPI pages |
+| decorator | BSD-2-Clause | github.com/micheles/decorator |
+| SoundFile | BSD-3-Clause | github.com/bastibe/python-soundfile |
+| libsndfile (inside SoundFile's wheel; with FLAC, Ogg, Vorbis, Opus: BSD) | LGPL-2.1-or-later | github.com/libsndfile/libsndfile |
+| python-soxr and libsoxr | LGPL-2.1-or-later | github.com/dofuuz/python-soxr |
+| mido, cffi, platformdirs | MIT | their PyPI pages |
+| msgpack | Apache-2.0 | github.com/msgpack/msgpack-python |
+| packaging | Apache-2.0 or BSD-2-Clause | github.com/pypa/packaging |
+| typing_extensions | PSF-2.0 | github.com/python/typing_extensions |
+| SCNet small weights, converted to ONNX (`model/scnet.onnx`) | released in MIT repositories (no separate weights licence) | ZFTurbo/Music-Source-Separation-Training, release `v.1.0.6` |
+
+The LGPL libraries are unmodified builds from the Pyodide release above, whose repository holds their build recipes, and
+can be replaced by swapping the wheel in `vendor/pyodide/`.
+The SCNet weights were trained on MUSDB18-HQ, a dataset offered for research use; check that suits you before publishing
+a site that serves them.
+In the browser version nothing is uploaded: the only network traffic is the site's own files.
