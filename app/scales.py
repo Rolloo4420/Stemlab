@@ -217,7 +217,7 @@ def _score_all(info: dict, chords: Optional[dict], bass_hist: Optional[List[floa
             unused = sum(1 for i in pcs if p[i] < NOISE)
             tonic_ev = 0.5 * bass[pc] + 0.3 * p[pc] + 0.2 * _chord_evidence(pc, minorish, chords)
             if key and key.get("tonic") == NOTE_NAMES[pc] and (key.get("mode") == "minor") == minorish:
-                tonic_ev += 0.12 if not key.get("uncertain") else 0.05      # the key finder's own tonic evidence (bass + chords)
+                tonic_ev += 0.12 if not key.get("uncertain") else 0.05      # the key finder's own tonic evidence
             score = inside - 1.5 * outside - 0.025 * unused + sc["prior"] + 0.5 * tonic_ev
             if len(pcs) <= 6 and nused >= 7 and sc["steps"] in ([0, 2, 4, 7, 9], [0, 3, 5, 7, 10], [0, 3, 5, 6, 7, 10]):
                 score -= 0.1
