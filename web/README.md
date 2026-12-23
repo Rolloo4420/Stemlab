@@ -3,7 +3,7 @@
 A static site that does what the app does, on the visitor's own computer: nothing to install, nothing uploaded.
 
 ## Build and run
-    pip install torch numpy onnx           # only for the model export
+    pip install torch numpy scipy onnx     # only for the model export
     python web/build.py                    # -> web/dist/ (about 96 MB; downloads pinned files into web/.cache)
     node web/test/serve.js 8000            # http://127.0.0.1:8000/stemlab/
 Any static server works (`python -m http.server -d web/dist`). It must be `localhost` or HTTPS: the page uses a service
