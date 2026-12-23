@@ -1,5 +1,5 @@
 /* Drop a file into the built page, wait for the analysis, check the results, try splits and exports.
-   usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private]
+   usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private] [--no-sw]
           [--workers=N] [--threads=N] [--overlap=0|1]        (needs playwright)
    A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
    Exit code 1 when something that should work did not. */
@@ -10,6 +10,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   fs.mkdirSync(out, { recursive: true });
   const server = await serve(0);
   const options = { viewport: { width: 1360, height: 950 }, acceptDownloads: true };
+  if (flags.includes('--no-sw')) options.serviceWorkers = 'block';          // as in a Firefox private window: no shared memory
   const profile = flags.includes('--private') ? null : fs.mkdtempSync(path.join(require('os').tmpdir(), 'stemlab-profile-'));
   const type = playwright[which === 'msedge' ? 'chromium' : which], channel = which === 'msedge' ? { channel: 'msedge' } : {};
   const browser = profile ? await type.launchPersistentContext(profile, { ...options, ...channel }) : await type.launch(channel);

@@ -21,14 +21,23 @@ worker to get several CPU cores.
   chords, melody and so on (`app/separation.py`'s own blocks, so the result is the same).
 - Large results (the split, the stem WAVs) go to the browser's private disk storage (`src/store.js`), or stay in memory
   where there is none (private windows).
-- `export_onnx.py` converts the SCNet checkpoint.
+- `export_onnx.py` converts the SCNet checkpoint (the fusion layers' doubled input is folded into their weights).
+- `py/fastlib.py`: the librosa loops that numba would compile, as array code (`web/test/fastlib_check.py` compares).
 
 ## Test
-    node web/test/e2e.js song.wav outdir        # needs playwright with Chromium; --overlap=0, --private
+    node web/test/synth.js 300 song.wav
+    node web/test/e2e.js song.wav outdir        # needs playwright; --browser=firefox|webkit|msedge, --private, --no-sw
     node web/test/edge.js DIR_WITH_TEST_FILES
 
 ## Browsers
-Tested in Chromium only. Needs WebAssembly SIMD (Firefox, Chrome, Safari 16.4 or newer).
+Needs WebAssembly SIMD (Firefox, Chrome, Safari 16.4 or newer). `.github/workflows/web.yml` runs the end-to-end test in
+Chromium, Firefox and WebKit on Linux (with a silent sound card) and in Edge on Windows. Playwright's WebKit is not
+the Safari of an older macOS: that one is untested.
+
+## Speed
+Two copies of the network work on different chunks (threads inside each where the service worker gives shared memory).
+After the first chunks the page measures the pace; a song that would take over 3 minutes gets less overlap between the
+remaining chunks (1.1 s to 0.25 s) and says how long it will take. `?limit=SECONDS` forces that for testing.
 
 ## Not in the browser version
 High quality mode, AI drum and karaoke models, Basic Pitch notes, MP3 export, export to a folder / open folder, drag a

@@ -137,7 +137,7 @@
       workers = n < 4 ? 1 : mode === 'fast' && n >= 8 ? 4 : 2;
       threads = n >= 8 ? (mode === 'fast' ? 2 : 3) : Math.min(2, n);
     } else {                                                                  // one core per copy
-      workers = n < 4 ? 1 : mode === 'fast' && n >= 8 ? 4 : 3;
+      workers = n < 4 ? 1 : mode === 'fast' && n >= 8 ? 4 : 2;
       threads = 1;
     }
     /* The DSP split runs beside the network unless the least memory is asked for. */
@@ -160,9 +160,9 @@
     }
     return w;
   }
-  /* The promise of a result within TIME_LIMIT seconds. After the first chunks the finish time is measured; a song that
-     would not make it gets the fastest settings for what is left (less overlap between chunks, and one more copy of the
-     model where cores are free), and the page says so. The song is never cut. */
+  /* A result within TIME_LIMIT seconds where the computer can. After the first chunks the finish time is measured; a song
+     that would not make it gets the fastest settings for what is left (less overlap between chunks: measured as close to
+     the large model as the normal overlap), and the page says so, with the time it will take. The song is never cut. */
   const TIME_LIMIT = 180, FAST_FADE = Math.floor(CHUNK / 44);                  // 1.1 s -> 0.25 s
   const timeLimit = () => +new URLSearchParams(location.search).get('limit') || TIME_LIMIT;
   const perAudioSecond = () => +(localStorage.getItem('stemlab.web.after') || 0.12);      // work left after the network
@@ -296,10 +296,12 @@
           j.finishS = now + each * (total() - done) + perAudioSecond() * n / SR + 3;
           if (j.how.faster || j.finishS <= timeLimit() - 5 || total() - done < 2 * count) return;
           j.how.faster = true;
-          j.pub.warnings = [...(j.pub.warnings || []), `To keep this song near ${clock(timeLimit())}, the last part was separated with less overlap between chunks.`];
           fade = FAST_FADE;
-          if (!only && p.threads * count < cores() && !(navigator.deviceMemory <= 4) && power() !== 'low') start(1);
+          /* without shared memory each copy has one core: one more copy where cores are free (about 0.6 GB) */
+          if (!only && !self.crossOriginIsolated && count < cores() && !(navigator.deviceMemory <= 4) && power() !== 'low') start(1);
           j.finishS = now + each * (total() - done) + perAudioSecond() * n / SR + 3;
+          const why = j.finishS > timeLimit() ? `This song needs about ${clock(j.finishS)} on this computer, more than ${clock(timeLimit())}` : `To finish this song within ${clock(timeLimit())}`;
+          j.pub.warnings = [...(j.pub.warnings || []), `${why}: the last part was separated with less overlap between chunks.`];
         };
         const start = (threads) => {
           const w = spawn((m) => {
