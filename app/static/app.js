@@ -1422,6 +1422,7 @@ function wrapPos(u) {
 }
 function pos() { return S.playing && S.ctx ? wrapPos(S.anchorPos + (S.ctx.currentTime - S.anchorCtx) * S.rate) : S.offset; }
 function startAt(off) {
+  off = Math.max(0, off);                              // pos() is a little early just after a start: start() refuses a negative offset
   stopSources();
   const ids = Object.keys(S.buffers);
   if (!ids.length) return;
