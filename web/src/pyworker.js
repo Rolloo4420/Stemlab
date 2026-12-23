@@ -4,13 +4,61 @@ let py = null, bridge = null;       // a module worker: Pyodide 314 does not run
 /* free a large buffer now rather than whenever the garbage collector gets to it */
 const release = (a) => { if (a.buffer.transfer) a.buffer.transfer(0); };
 
+/* ---- the running job: the separation's results (still in the page's arrays, or the DSP split's files) and its stems */
+let held = null;            // { drums: [L, R], vocals: [L, R], bass, other } as given by the page
+let split = null;           // the DSP split made during the separation: { job, files: {sid: [left, right]}, peak }
+let outputs = null;         // stem id -> scratch file that receives the WAV
+const stemData = (sid, c) => (held[sid] ? held[sid][c] : new Float32Array(split.files[sid][c].read()));
+const stemLength = (sid) => (held[sid] ? held[sid][0].length : split.samples);
+
+/* The WAV as soundfile writes it: 16 bit with TPDF dither (digital silence stays silent), or 24 bit. */
+function wav(data, channels, bits) {
+  const n = data.length / channels, bytes = bits / 8, size = n * channels * bytes, out = new ArrayBuffer(44 + size + (size & 1));
+  const v = new DataView(out), tag = (at, s) => { for (let i = 0; i < 4; i++) v.setUint8(at + i, s.charCodeAt(i)); };
+  tag(0, 'RIFF'); v.setUint32(4, out.byteLength - 8, true); tag(8, 'WAVE'); tag(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, channels, true); v.setUint32(24, 44100, true); v.setUint32(28, 44100 * channels * bytes, true);
+  v.setUint16(32, channels * bytes, true); v.setUint16(34, bits, true); tag(36, 'data'); v.setUint32(40, size, true);
+  if (bits === 16) {
+    const pcm = new Int16Array(out, 44, n * channels);
+    let seed = (Math.random() * 4294967296) | 1;
+    const rand = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+    for (let c = 0; c < channels; c++) {
+      for (let i = 0, at = c; i < n; i++, at += channels) {
+        const x = data[c * n + i];
+        if (x === 0) continue;
+        const y = Math.floor(Math.max(-1, Math.min(1, x)) * 32768 + (rand() - rand()) + 0.5);
+        pcm[at] = y > 32767 ? 32767 : y < -32768 ? -32768 : y;
+      }
+    }
+  } else {
+    const pcm = new Uint8Array(out, 44);
+    for (let c = 0; c < channels; c++) {
+      for (let i = 0, at = c * 3; i < n; i++, at += channels * 3) {
+        const y = Math.min(8388607, Math.round(Math.max(-1, Math.min(1, data[c * n + i])) * 8388608));
+        pcm[at] = y; pcm[at + 1] = y >> 8; pcm[at + 2] = y >> 16;
+      }
+    }
+  }
+  return new Uint8Array(out);
+}
+
+const STEMS = ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx'];
+async function dropSplit() {
+  if (split) for (const pair of Object.values(split.files)) for (const f of pair) await f.remove();
+  split = null;
+}
+
 async function init(m) {
+  await import(m.base + 'store.js');
   const { loadPyodide } = await import(m.base + 'vendor/pyodide/pyodide.mjs');
   py = await loadPyodide({ indexURL: m.base + 'vendor/pyodide/' });
   await py.loadPackage(m.packages.map((p) => (p.endsWith('.whl') ? m.base + 'vendor/wheels/' + p : p)), { messageCallback: () => {} });
   const zip = await (await fetch(m.base + 'py.zip')).arrayBuffer();
   py.unpackArchive(zip, 'zip', { extractDir: '/site' });
   self.emit = (kind, json) => postMessage({ event: kind, data: JSON.parse(json) });
+  self.stemData = stemData;
+  self.stemLength = stemLength;
+  self.writeStem = (sid, data, channels, bits) => { outputs[sid].append(wav(data, channels, bits)); };
   py.runPython("import sys; sys.path.insert(0, '/site')");
   bridge = py.pyimport('webmain');
 }
@@ -18,8 +66,8 @@ async function init(m) {
 const ops = {
   init,
   dump(m) {                                   // the job's files, as Blobs
-    const paths = JSON.parse(bridge.dump(m.job)), out = { stems: {}, files: {} };
-    for (const kind of m.stems ? ['stems', 'files'] : ['files']) for (const [name, path] of Object.entries(paths[kind])) out[kind][name] = new Blob([py.FS.readFile(path)]);
+    const out = {};
+    for (const [name, path] of Object.entries(JSON.parse(bridge.dump(m.job)))) out[name] = new Blob([py.FS.readFile(path)]);
     return out;
   },
   async restore(m) {
@@ -43,27 +91,60 @@ const ops = {
     buf.release(); proxy.destroy();
     return { L, R };
   },
-  run(m) {                                    // the SCNet sources go into Python, then the desktop job runs as is
-    const names = ['drums', 'bass', 'other', 'vocals'];
-    if (m.sources) {
-      names.forEach((s, i) => {
-        const proxy = bridge.source(s, m.sources[i][0].length);
-        const buf = proxy.getBuffer('f32');
-        buf.data.set(m.sources[i][0], buf.offset);
-        buf.data.set(m.sources[i][1], buf.offset + m.sources[i][0].length);
+  async plan(m) {                             // a new job's DSP split: where its pieces go
+    await dropSplit();
+    const dir = await self.openStore(m.session, m.job, m.length * 8 * 8 * 2);
+    split = { job: m.job, dir, files: {}, peak: 0, samples: m.length };
+    return JSON.parse(bridge.dsp_plan(m.length));
+  },
+  first(m) { return JSON.parse(bridge.first_look(m.job)); },          // while the separation runs: tempo, key, energy
+  async block(m) {                            // one block of the DSP split
+    const res = bridge.dsp_block(m.bass, m.other, m.from, m.to);
+    for (const sid of res) {
+      const proxy = res.get(sid), buf = proxy.getBuffer('f32'), n = buf.shape[1];
+      if (!split.files[sid]) split.files[sid] = [await self.scratchFile(split.dir, sid + '.l'), await self.scratchFile(split.dir, sid + '.r')];
+      for (let c = 0; c < 2; c++) {
+        const a = buf.data.slice(buf.offset + c * n, buf.offset + (c + 1) * n);
+        for (let i = 0; i < n; i++) { const v = Math.abs(a[i]); if (v > split.peak) split.peak = v; }
+        split.files[sid][c].append(new Uint8Array(a.buffer));
+        release(a);
+      }
+      buf.release(); proxy.destroy();
+    }
+    res.destroy();
+  },
+  async run(m) {                              // the separation's results go into Python, then the desktop job runs
+    held = m.sources || null;
+    const dir = await self.openStore(m.session, m.job, m.seconds * 44100 * 6 * 8);
+    outputs = {};
+    for (const sid of STEMS) outputs[sid] = await self.scratchFile(dir, sid + '.wav');
+    if (held) {
+      for (const s of ['drums', 'bass', 'other', 'vocals']) {
+        if (!held[s]) continue;                                       // bass / other: the DSP split has used them
+        const n = held[s][0].length, proxy = bridge.source(s, n), buf = proxy.getBuffer('f32');
+        buf.data.set(held[s][0], buf.offset);
+        buf.data.set(held[s][1], buf.offset + n);
         buf.release(); proxy.destroy();
-        m.sources[i].forEach(release);
-        m.sources[i] = null;
-      });
+        held[s].forEach(release); delete held[s];
+      }
+      if (m.split) bridge.precomputed(split.peak);
     }
     const pub = JSON.parse(bridge.run(m.job));
+    const stems = {};
+    for (const sid of STEMS) {
+      if (pub.status === 'done') stems[sid] = await outputs[sid].blob();
+      else await outputs[sid].remove();
+    }
+    await dropSplit();
+    held = outputs = null;
     pub.wasm_mb = Math.round(py._module.HEAPU8.length / 1048576);
-    return pub;
+    return { pub, stems };
   },
 };
 
-onmessage = async (e) => {
-  const m = e.data;
+let queue = Promise.resolve();               // one call at a time, also when one has to wait for the disk
+onmessage = (e) => { queue = queue.then(() => handle(e.data)); };
+async function handle(m) {
   try {
     const result = await ops[m.op](m);
     const transfer = [];
@@ -73,4 +154,4 @@ onmessage = async (e) => {
   } catch (err) {
     postMessage({ id: m.id, error: String((err && err.message) || err).slice(-1500) });
   }
-};
+}

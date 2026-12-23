@@ -7,6 +7,7 @@
   const realFetch = window.fetch.bind(window);
   const SR = 44100, CHUNK = 11 * SR, FADE = Math.floor(CHUNK / 10), SOURCES = 4;
   const LOSSY = /\.(mp3|ogg|m4a|aac)$/i;
+  const release = (a) => { if (a.buffer.transfer) a.buffer.transfer(0); };
   const jobs = new Map();                             // id -> {pub, stems: Map(name -> Blob), original: File, ...}
   const queue = [];
   let active = null;
@@ -60,17 +61,31 @@
     await call({ op: 'restore', job: j.pub.id, files });
     pyHeld = j; j.gen = pyGen;
   }
-  async function keep(j, stems = true) {
-    const d = await call({ op: 'dump', job: j.pub.id, stems });
-    j.saved = d.files;
-    for (const [name, blob] of Object.entries(d.stems)) j.stems.set(name, blob.slice(0, blob.size, 'audio/wav'));
-  }
+  async function keep(j) { j.saved = await call({ op: 'dump', job: j.pub.id }); }
   function onPyEvent(m) {
     const d = m.data, j = jobs.get(d.id);
     if (!j || j.pub.status === 'cancelled') return;
     // stems are offered to the player only once Python has finished and freed its memory (a 5 min song needs both)
-    j.pub = { ...d, status: 'running', stems_ready: false, stems_info: undefined, has_original: true, eta_s: null };
+    const progress = Math.max(j.pub.progress || 0, 0.45 + 0.55 * ((d.progress || 0) - 0.45) / 0.55);    // never backwards
+    j.pub = { ...d, progress: Math.min(1, progress), status: 'running', stems_ready: false, stems_info: undefined, has_original: true, eta_s: null };
     j.pub.eta_s = eta(j);
+  }
+
+  /* ---------------- the disk storage (store.js): one folder per open page; folders of closed pages are removed */
+  const SESSION = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const storage = () => navigator.storage.getDirectory().then((r) => r.getDirectoryHandle('stemlab', { create: true }));
+  async function discard(jobId) {
+    try { await (await (await storage()).getDirectoryHandle(SESSION)).removeEntry(jobId, { recursive: true }); } catch (e) { /* none */ }
+  }
+  async function cleanStorage() {
+    try {
+      if (!navigator.locks) return;                       // cannot tell whether another tab is using a folder
+      navigator.locks.request('stemlab-' + SESSION, () => new Promise(() => {}));       // held as long as the page lives
+      const root = await storage(), live = new Set((await navigator.locks.query()).held.map((l) => l.name));
+      const names = [];
+      for await (const name of root.keys()) names.push(name);
+      for (const name of names) if (name !== SESSION && !live.has('stemlab-' + name)) await root.removeEntry(name, { recursive: true });
+    } catch (e) { /* private window */ }
   }
 
   /* ---------------- separation workers */
@@ -137,6 +152,35 @@
     }
     return w;
   }
+  /* While the network runs, Python (idle until then) makes the first look at tempo / key and splits the finished
+     stretches into pads, chords, melody, ...: app/separation.py's own blocks, with the results kept here as Blobs. */
+  async function dspSplit(j, n, sources) {
+    const blocks = await call({ op: 'plan', session: SESSION, job: j.pub.id, length: n });
+    const jobs = [];
+    let next = 0, failed = null;
+    const first = call({ op: 'first', job: j.pub.id })
+      .then((info) => { if (j.pub.status === 'running') Object.assign(j.pub, info); }).catch(() => {});   // only a head start
+    return {
+      feed(final) {
+        while (next < blocks.length && blocks[next][1] <= final) {
+          const [from, to, a, end] = blocks[next++];
+          const [bass, other] = [1, 2].map((s) => {
+            const x = new Float32Array(2 * (to - from));
+            x.set(sources[s][0].subarray(from, to)); x.set(sources[s][1].subarray(from, to), to - from);
+            return x;
+          });
+          jobs.push(call({ op: 'block', bass, other, from: a - from, to: end - from }, [bass.buffer, other.buffer])
+            .catch((e) => { failed = failed || e; }));
+        }
+      },
+      async finish(progress) {
+        let done = 0;
+        await Promise.all(jobs.map((p) => p.then(() => progress(++done / jobs.length))));
+        await first;
+        if (failed) throw failed;
+      },
+    };
+  }
   async function separate(j, L, R, only) {
     const n = L.length;
     const out = [...Array(SOURCES)].map(() => [new Float32Array(n), new Float32Array(n)]);
@@ -145,12 +189,23 @@
     const mu = sum / n;
     for (let i = 0; i < n; i++) { const v = (L[i] + R[i]) / 2 - mu; sq += v * v; }
     const sd = Math.sqrt(sq / n);
-    if (sd < 1e-7 || silent) return out;
+    if (sd < 1e-7 || silent) return { sources: out, split: false };
     const starts = chunkStarts(n), length = Math.min(n, CHUNK), p = plan(), count = Math.min(only || p.workers, starts.length);
     const weight = new Float32Array(n);
     for (const a of starts) { const w = chunkWindow(a, length, n); for (let i = 0; i < length; i++) weight[a + i] += w[i]; }
     const bytes = await model((t) => stage(j, 0.01, 'Separating: ' + t));
     stage(j, 0.014, 'Separating: loading SCNet');
+    const split = await dspSplit(j, n, out);
+    const arrived = new Array(starts.length).fill(false);
+    let prefix = 0, final = 0;          // chunks added in a row, and the samples that no later chunk will change
+    const advance = () => {
+      while (prefix < starts.length && arrived[prefix]) prefix++;
+      const upTo = prefix < starts.length ? starts[prefix] : n;
+      if (upTo <= final) return;
+      for (const s of out) for (const ch of s) for (let i = final; i < upTo; i++) ch[i] /= weight[i];
+      final = upTo;
+      split.feed(final);
+    };
     const workers = [];
     j.stopSep = null;
     try {
@@ -163,32 +218,39 @@
           for (let i = 0; i < length; i++) { x[i] = (L[a + i] - mu) / sd; x[CHUNK + i] = (R[a + i] - mu) / sd; }
           w.postMessage({ op: 'chunk', id, x }, [x.buffer]);
         };
-        for (let k = 0; k < count; k++) {
+        const spawn = (onmessage) => {
           const w = new Worker(BASE + 'sepworker.js');
           workers.push(w);
           w.onerror = (e) => reject(new Error('Ran out of memory while separating. Close other tabs and apps, then press Retry. ' + (e.message || '')));
-          w.onmessage = (e) => {
-            const m = e.data;
-            if (m.op === 'error') return reject(new Error(m.message));
-            if (m.op === 'chunk') {
-              const a = starts[m.id], win = chunkWindow(a, length, n);
-              for (let s = 0; s < SOURCES; s++) for (let c = 0; c < 2; c++) {
-                const src = m.y.subarray((s * 2 + c) * CHUNK, (s * 2 + c) * CHUNK + length), dst = out[s][c];
-                for (let i = 0; i < length; i++) dst[a + i] += src[i] * (win[i] * sd);
-              }
-              done++;
-              const p = done / starts.length;
-              stage(j, 0.7 * (0.02 + 0.63 * p), `Separating (SCNet) ${Math.floor(100 * p)}%`);
-              if (done === starts.length) return resolve();
-            }
+          w.onmessage = (e) => (e.data.op === 'error' ? reject(new Error(e.data.message)) : onmessage(e.data, w));
+          return w;
+        };
+        const post = spawn((m) => {                     // inverse STFT and overlap-add
+          const a = starts[m.id], win = chunkWindow(a, length, n);
+          for (let s = 0; s < SOURCES; s++) for (let c = 0; c < 2; c++) {
+            const src = m.y.subarray((s * 2 + c) * CHUNK, (s * 2 + c) * CHUNK + length), dst = out[s][c];
+            for (let i = 0; i < length; i++) dst[a + i] += src[i] * (win[i] * sd);
+          }
+          release(m.y);
+          arrived[m.id] = true;
+          advance();
+          done++;
+          const q = done / starts.length;
+          stage(j, 0.02 + 0.43 * q, `Separating (SCNet) ${Math.floor(100 * q)}%`);
+          if (done === starts.length) resolve();
+        });
+        for (let k = 0; k < count; k++) {
+          const w = spawn((m) => {
+            if (m.op === 'raw') post.postMessage({ op: 'istft', id: m.id, raw: m.raw }, [m.raw.buffer]);
             feed(w);
-          };
+          });
           w.postMessage({ op: 'init', base: BASE, model: bytes, threads: p.threads });
         }
       });
     } finally { workers.forEach((w) => w.terminate()); j.stopSep = null; }
-    for (const s of out) for (const ch of s) for (let i = 0; i < n; i++) ch[i] /= weight[i];
-    return out;
+    stage(j, 0.45, 'Splitting pads / chords / melody');
+    await split.finish((q) => stage(j, 0.45 + 0.1 * q, 'Splitting pads / chords / melody'));
+    return { sources: out, split: true };
   }
 
   /* ---------------- jobs */
@@ -236,7 +298,7 @@
   const KEEP_SECONDS = 9 * 60;
   async function evict(next) {
     const done = [...jobs.values()].filter((o) => o !== next && !['queued', 'running'].includes(o.pub.status));
-    const forget = (old) => jobs.delete(old.pub.id);
+    const forget = (old) => { jobs.delete(old.pub.id); discard(old.pub.id); };
     let total = next.pub.duration + done.reduce((t, o) => t + (o.pub.duration || 0), 0);
     for (const old of done) {
       if (total <= KEEP_SECONDS) break;
@@ -256,27 +318,37 @@
       if (j.pub.status !== 'queued') return;
       Object.assign(j.pub, { status: 'running' });
       stage(j, 0, 'Loading');
-      let sources = null;
+      let sep = { sources: null, split: false };
       const mix = await call({ op: 'load', job: j.pub.id });
       j.pub.duration = mix.L.length / SR;
       await evict(j);
       lap('load_s');
       if (j.engine !== 'quick') {
-        try { sources = await separate(j, mix.L, mix.R); }
+        try { sep = await separate(j, mix.L, mix.R); }
         catch (e) {                                   // several copies of the model may not fit: try once more with one
           if (j.pub.status === 'cancelled' || !/memory|allocation|OOM/i.test(e.message)) throw e;
-          sources = await separate(j, mix.L, mix.R, 1);
+          sep = await separate(j, mix.L, mix.R, 1);
         }
       }
+      release(mix.L); release(mix.R);
       mix.L = mix.R = null;
       lap('separate_s');
       if (j.pub.status === 'cancelled') return;
-      const transfer = sources ? sources.flatMap((s) => [s[0].buffer, s[1].buffer]) : [];
-      const pub = await call({ op: 'run', job: j.pub.id, sources }, transfer)
+      let sources = null;
+      const transfer = [];
+      if (sep.sources) {
+        const [drums, bass, other, vocals] = sep.sources;
+        if (sep.split) bass.concat(other).forEach(release);          // already used by the DSP split
+        sources = sep.split ? { drums, vocals } : { drums, bass, other, vocals };
+        for (const both of Object.values(sources)) transfer.push(both[0].buffer, both[1].buffer);
+        sep.sources = null;
+      }
+      const { pub, stems } = await call({ op: 'run', session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration }, transfer)
         .catch((e) => { if (j.pub.status !== 'cancelled') killPython(e); throw e; });   // Python errors are caught inside: this is a crash
       lap('python_s');
       if (pub.status === 'done') {
         stage(j, 0.99, 'Finishing');
+        for (const [name, blob] of Object.entries(stems)) j.stems.set(name, blob);
         await keep(j);
         const fresh = queue.length === 0;
         if (fresh) { killPython(new Error('restart')); startPython(); }       // gives the analysis memory back
@@ -305,7 +377,7 @@
     if (!['queued', 'running'].includes(j.pub.status)) return reply(409, { detail: 'Job is not running' });
     j.pub.status = 'cancelled'; j.pub.stage = 'Cancelled'; j.pub.eta_s = null; j.pub.stems_ready = false; j.stems.clear();
     if (j.stopSep) j.stopSep();
-    else if (j === active) killPython(new Error('cancelled'));          // Python cannot be interrupted: restart it
+    if (j === active) killPython(new Error('cancelled'));               // Python cannot be interrupted: restart it
     return reply(200, { ok: true, status: 'cancelled' });
   }
 
@@ -345,6 +417,7 @@
     if (!rest && method === 'DELETE') {
       if (running) return reply(409, { detail: 'Job is running' });
       jobs.delete(m[1]);
+      discard(m[1]);
       return reply(200, { ok: true });
     }
     if (rest === '/retry') {                          // the upload is still here: run it again
@@ -368,7 +441,7 @@
           const p = JSON.parse((await call({ op: 'request', method: 'GET', url: '/api/jobs/' + j.pub.id })).text);
           p.has_original = true;
           j.pub = p;
-          await keep(j, false);
+          await keep(j);
         }
       }
       return reply(r.status, body);
@@ -420,6 +493,7 @@
   document.addEventListener('DOMContentLoaded', async () => {
     if (!supported) return status('This browser is too old for StemLab. Use a current Firefox, Chrome or Safari.');
     powerChoice();
+    cleanStorage();
     if (!(await isolate())) startPython();              // warm up while the user picks a file
   });
 })();

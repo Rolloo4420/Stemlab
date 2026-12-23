@@ -1,4 +1,4 @@
-/* One SCNet worker: STFT (JS) -> network (onnxruntime-web, 1 thread) -> iSTFT (JS), for one chunk at a time.
+/* One SCNet worker: STFT (JS) -> network (onnxruntime-web + our LSTM kernel) -> iSTFT (JS), for one chunk at a time.
    The maths matches app/scnet.py: rectangular window, n_fft 4096, hop 1024, centred (reflect), normalised. */
 'use strict';
 const N_FFT = 4096, HOP = 1024, BINS = N_FFT / 2 + 1, CHUNK = 11 * 44100;
@@ -119,7 +119,10 @@ onmessage = async (e) => {
       await load(m);
       postMessage({ op: 'ready', kernel: lstm.kind, threads: lstm.threads });
     } else if (m.op === 'chunk') {
-      const y = istft(await network(stft(m.x)));
+      const raw = await network(stft(m.x));            // the inverse STFT is another worker's job: it overlaps with
+      postMessage({ op: 'raw', id: m.id, raw }, [raw.buffer]);                                      // the next chunk
+    } else if (m.op === 'istft') {
+      const y = istft(m.raw);
       postMessage({ op: 'chunk', id: m.id, y }, [y.buffer]);
     }
   } catch (err) { postMessage({ op: 'error', message: String((err && err.message) || err) }); }
