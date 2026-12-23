@@ -1,5 +1,5 @@
 # Builds the Windows installer and the Mac disk image, installs each one and tests the installed app.
-# A tag v* also publishes both as a GitHub release.
+# A tag v* also publishes them as a GitHub release.
 name: Desktop app
 on:
   push:
@@ -154,9 +154,10 @@ jobs:
             shots/
           compression-level: 0
 
+  # The Windows app is published as soon as it passes. The Mac app joins the same release when a Mac machine has built and tested it.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [mac, windows]
+    needs: windows
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -164,10 +165,27 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53   # v6.0.0
         with:
+          name: StemLab-Windows
           path: built
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$(find built -name StemLab-Windows-Setup.exe)" "$(find built -name StemLab-Mac.dmg)" \
+          gh release create "$GITHUB_REF_NAME" "$(find built -name StemLab-Windows-Setup.exe)" \
             --title "StemLab ${GITHUB_REF_NAME#v}" --notes-file packaging/release_notes.md --verify-tag
+
+  release-mac:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53   # v6.0.0
+        with:
+          name: StemLab-Mac
+          path: built
+      - name: Add the Mac app to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$(find built -name StemLab-Mac.dmg)" --repo "$GITHUB_REPOSITORY"
