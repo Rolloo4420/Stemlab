@@ -69,6 +69,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     await page.click('#playBtn');
     result.ui = await page.evaluate(() => Object.fromEntries(['bpmBig', 'keyBig', 'camBig', 'scaleBig', 'energyBig', 'chordProg'].map((i) => { const e = document.getElementById(i); return [i, e.dataset.v || e.textContent]; })));
     result.stem_rows = await page.locator('#stems > *').count();
+    result.audio = await page.evaluate(() => (typeof S !== 'undefined' && S.ctx ? { state: S.ctx.state, clock: S.ctx.currentTime, playing: S.playing, loading: !!S.loadingStems } : null));
     result.note = await page.evaluate(() => (document.getElementById('webStatus') || {}).textContent || '');
     await page.screenshot({ path: path.join(out, 'results.png') });
     await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
@@ -104,7 +105,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     }
   } else await page.screenshot({ path: path.join(out, 'failed.png') });
   clearInterval(sampler); result.peak_MB_session = mem;
-  result.problems = problems; result.outside_requests = outside;
+  result.problems = [...new Set(problems)]; result.outside_requests = outside;
   fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(result, null, 1));
   const { job: j, ...rest } = result;
   console.log(JSON.stringify(rest, null, 1));
@@ -115,9 +116,9 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   else {
     if (result.stem_rows !== 8) failed.push('stem rows: ' + result.stem_rows);
     for (const f of fs.readdirSync(path.join(out, 'stems'))) if (fs.statSync(path.join(out, 'stems', f)).size < 1000) failed.push('empty stem ' + f);
-    if (!/[1-9]/.test(result.playing_time)) failed.push('playback did not advance: ' + result.playing_time);
+    if (!/[1-9]/.test(result.playing_time)) failed.push('playback did not advance: ' + result.playing_time + ' ' + JSON.stringify(result.audio));
   }
-  failed.push(...problems.filter((p) => !p.startsWith('warning:') && !p.startsWith('requestfailed: blob:')));
+  failed.push(...result.problems.filter((p) => !p.startsWith('warning:') && !p.startsWith('requestfailed: blob:')));
   if (outside.length) failed.push('requests to other sites: ' + outside.join(' '));
   console.log(failed.length ? 'FAIL: ' + failed.join(' | ') : 'PASS');
   process.exit(failed.length ? 1 : 0);

@@ -216,7 +216,7 @@
       },
     };
   }
-  async function separate(j, L, R, only) {
+  async function separate(j, L, R, only) {          // only: the second attempt, one copy on one core
     const n = L.length;
     let sum = 0, sq = 0, silent = true;
     for (let i = 0; i < n; i++) { const v = (L[i] + R[i]) / 2; sum += v; if (L[i] || R[i]) silent = false; }
@@ -310,7 +310,7 @@
           w.postMessage({ op: 'init', base: BASE, model: bytes, threads });
         };
         j.how = { cores: cores() };
-        for (let k = 0; k < count; k++) start(p.threads);
+        for (let k = 0; k < count; k++) start(only ? 1 : p.threads);
       });
     } finally { workers.forEach((w) => w.terminate()); j.stopSep = null; }
     stage(j, 0.45, 'Splitting pads / chords / melody');
@@ -394,8 +394,9 @@
       lap('load_s');
       if (j.engine !== 'quick') {
         try { sep = await separate(j, mix.L, mix.R); }
-        catch (e) {                                   // several copies of the model may not fit: try once more with one
-          if (j.pub.status === 'cancelled' || !/memory|allocation|OOM/i.test(e.message)) throw e;
+        catch (e) {             // several copies may not fit, or a browser may refuse the threads: once more with neither
+          if (j.pub.status === 'cancelled' || /download|damaged/.test(e.message)) throw e;
+          console.warn('separation failed, trying again on one core: ' + e.message);
           sep = await separate(j, mix.L, mix.R, 1);
         }
       }

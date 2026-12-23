@@ -85,7 +85,8 @@ function release(a) {
 let parts = null, lstm = null, header = null, needed = null;
 async function load(m) {
   importScripts(m.base + 'vendor/ort/ort.wasm.min.js', m.base + 'lstm.js');
-  ort.env.wasm.wasmPaths = m.base + 'vendor/ort/';
+  const ortDir = m.base + 'vendor/ort/';
+  ort.env.wasm.wasmPaths = m.threads > 1 ? { mjs: await selfContained(ortDir + 'ort-wasm-simd-threaded.mjs'), wasm: ortDir + 'ort-wasm-simd-threaded.wasm' } : ortDir;
   if (typeof Worker !== 'function') m.threads = 1;               // no workers inside workers (old Safari)
   ort.env.wasm.numThreads = m.threads;
   const size = new DataView(m.model).getUint32(0, true);
