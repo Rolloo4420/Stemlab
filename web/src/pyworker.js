@@ -50,8 +50,90 @@ async function dropSplit() {
   split = null;
 }
 
+/* ---- exports and splits: the page's stems (Blobs) are lent to Python one at a time (py/webmain.py) */
+let have = {}, loaded = null, zip = null;     // zip: { entries, refs, scratch, used }
+const fileReader = () => new FileReaderSync();
+self.hasStem = (sid) => !!have[sid];
+self.loadStem = (sid, path) => {
+  py.FS.writeFile(path, new Uint8Array(fileReader().readAsArrayBuffer(have[sid])), { canOwn: true });
+  loaded.add(path);
+};
+self.stemInfo = (sid) => {                    // [bytes, sample rate, frames] from the WAV header
+  const v = new DataView(fileReader().readAsArrayBuffer(have[sid].slice(0, 512)));
+  let at = 12, rate = 44100, align = 4;
+  while (at + 8 <= v.byteLength) {
+    const id = String.fromCharCode(v.getUint8(at), v.getUint8(at + 1), v.getUint8(at + 2), v.getUint8(at + 3)), size = v.getUint32(at + 4, true);
+    if (id === 'fmt ') { rate = v.getUint32(at + 12, true); align = v.getUint16(at + 20, true); }
+    if (id === 'data') return py.toPy([have[sid].size, rate, Math.floor(size / align)]);
+    at += 8 + size + (size & 1);
+  }
+  throw new Error('damaged stem file');
+};
+self.refStem = (key, sid) => { zip.refs[key] = have[sid]; };
+self.refFile = (key, path) => {               // an exported file leaves Python for the disk (or a Blob)
+  const data = py.FS.readFile(path), file = zip.scratch[zip.used++];
+  if (file) { file.append(data); zip.refs[key] = file; } else zip.refs[key] = new Blob([data]);
+  release(data);
+};
+self.zipRef = (name, key) => zip.entries.push({ name, ref: key });
+self.zipFile = (name, path) => zip.entries.push({ name, blob: new Blob([py.FS.readFile(path)]) });
+self.zipText = (name, text) => zip.entries.push({ name, blob: new Blob([text]) });
+let exports_ = 0;
+async function prepareZip(m, count) {
+  zip = { entries: [], refs: {}, scratch: [], used: 0 };
+  const dir = await self.openStore(m.session, 'export' + (++exports_), count * 60e6);
+  for (let i = 0; i < count && dir; i++) zip.scratch.push(await self.scratchFile(dir, i + '.bin'));
+  try {                                       // the export before the last one is no longer being saved
+    const root = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('stemlab')).getDirectoryHandle(m.session);
+    await root.removeEntry('export' + (exports_ - 2), { recursive: true });
+  } catch (e) { /* none */ }
+}
+async function finishZip() {
+  const refs = {};
+  for (const [key, f] of Object.entries(zip.refs)) refs[key] = f.blob && f.append ? await f.blob() : f;
+  for (const f of zip.scratch.slice(zip.used)) await f.remove();
+  return self.makeZip(zip.entries.map((e) => ({ name: e.name, blob: e.blob || refs[e.ref] })));
+}
+/* "Split drums" / "Split vocals": the parts collect here (float, two files each), then become WAVs */
+const PARTS = { drums: ['kick', 'snare', 'hats'], vocals: ['lead', 'backing'] };
+let parts = null;                             // sid -> { raw: [left, right], wav }
+async function prepareParts(m, part) {
+  const dir = await self.openStore(m.session, m.job, 700e6), stamp = Date.now().toString(36);
+  parts = {};
+  for (const sid of PARTS[part] || []) {
+    parts[sid] = { raw: [await self.scratchFile(dir, `${sid}.l`), await self.scratchFile(dir, `${sid}.r`)], wav: await self.scratchFile(dir, `${sid}_${stamp}.wav`), made: false };
+  }
+}
+self.partAppend = (sid, data) => {
+  const n = data.length / 2;
+  for (let c = 0; c < 2; c++) parts[sid].raw[c].append(new Uint8Array(data.buffer, data.byteOffset + c * n * 4, n * 4));
+};
+self.partRead = (sid, c) => new Float32Array(parts[sid].raw[c].read());
+self.writePart = (sid, data, channels, bits) => { parts[sid].wav.append(wav(data, channels, bits)); parts[sid].made = true; };
+async function takeParts(added) {
+  for (const [sid, p] of Object.entries(parts || {})) {
+    for (const f of p.raw) await f.remove();
+    if (p.made) added[sid] = await p.wav.blob(); else await p.wav.remove();
+  }
+  parts = null;
+}
+/* the audio a request left in Python: new files (split parts) go to the page, and all are removed */
+async function takeAudio(m, added) {
+  const files = JSON.parse(bridge.audio_files(m.job));
+  for (const [sid, path] of Object.entries(files)) {
+    if (!loaded.has(path)) {
+      const data = py.FS.readFile(path), dir = await self.openStore(m.session, m.job, data.length);
+      const file = dir && await self.scratchFile(dir, `part_${sid}_${Date.now().toString(36)}.wav`);
+      if (file) { file.append(data); added[sid] = await file.blob(); } else added[sid] = new Blob([data]);
+    }
+    py.FS.unlink(path);
+  }
+}
+
 async function init(m) {
   await import(m.base + 'store.js');
+  await import(m.base + 'zip.js');
+  await import(m.base + 'vocoder.js');
   const { loadPyodide } = await import(m.base + 'vendor/pyodide/pyodide.mjs');
   py = await loadPyodide({ indexURL: m.base + 'vendor/pyodide/' });
   await py.loadPackage(m.packages.map((p) => (p.endsWith('.whl') ? m.base + 'vendor/wheels/' + p : p)), { messageCallback: () => {} });
@@ -80,10 +162,27 @@ const ops = {
       py.FS.writeFile(path, new Uint8Array(await blob.arrayBuffer()));
     }
   },
-  request(m) {
+  async request(m) {
     if (m.upload) py.FS.writeFile('/tmp/upload', new Uint8Array(m.upload.data));
-    const r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || ''));
-    if (r.file) { r.data = py.FS.readFile(r.file); bridge.cleanup(r.file); }
+    have = m.stems || {}; loaded = new Set(); zip = null;
+    const exporting = /\/export(-als)?(\?|$)/.test(m.url);
+    if (exporting) await prepareZip(m, (new URLSearchParams(m.url.split('?')[1] || '').get('stems') || '').split(',').filter(Boolean).length || STEMS.length);
+    const added = {};
+    const split = m.method === 'POST' && m.url.match(/\/split\/(drums|vocals)(\?|$)/);
+    if (split) await prepareParts(m, split[1]);
+    let r;
+    try {
+      r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || ''));
+      if (r.zip) r.blob = await finishZip();
+      if (r.file) { r.data = py.FS.readFile(r.file); bridge.cleanup(r.file); }
+    } finally {
+      await takeParts(added);
+      if (m.job) await takeAudio(m, added);
+      if (zip && !(r && r.zip)) for (const f of zip.scratch) await f.remove();
+      have = {}; zip = null;
+    }
+    r.added = added;
+    r.heapMB = Math.round(py._module.HEAPU8.length / 1048576);
     return r;
   },
   load(m) {                                   // decode in Python (same code as the desktop app) and hand the mix to JS

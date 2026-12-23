@@ -17,8 +17,10 @@ import uuid
 
 import js
 import numpy as np
-from pyodide.ffi import create_proxy
 import scipy.signal
+import soundfile as sf
+from pathlib import Path
+from pyodide.ffi import create_proxy
 from scipy import sparse
 
 sys.path.insert(0, "/site/stubs")
@@ -76,8 +78,10 @@ sys.modules["app.ffsetup"] = ffsetup
 
 import fastapi                                                   # noqa: E402  (the stand-in in stubs/)
 import fastlib                                                    # noqa: E402
+import pitchlite                                                  # noqa: E402
 import librosa.core.spectrum                                    # noqa: E402
-from app import analysis, audiofmt, jobrunner, perf, separation, server  # noqa: E402
+from app import analysis, audiofmt, jobrunner, perf, pitch, separation, server  # noqa: E402
+from app.fsutil import read_json, write_json                  # noqa: E402
 
 import librosa.util                                             # noqa: E402
 from numpy.lib.stride_tricks import as_strided                  # noqa: E402
@@ -224,6 +228,122 @@ def _write_stems(stems, out_dir, fmt=None, on_stem=None):
 separation.write_stems = _write_stems
 
 
+# ---- exports and splits with one stem in Python at a time --------------------------------------------------------------
+# The stems stay in the page as Blobs. A stem file appears here when app/*.py asks for its path, the export's zip is put
+# together by the page from Blobs (app/server.py's own export code decides what goes in), and results leave at once.
+_stem_path = separation.stem_path
+
+
+def _stem_on_demand(job_dir, sid):
+    p = _stem_path(job_dir, sid)
+    if not p.exists() and js.hasStem(sid):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        js.loadStem(sid, str(p))
+    return p
+
+
+separation.stem_path = _stem_on_demand
+
+
+class _Ref:
+    """A stem file of an export, held by the page."""
+
+    def __init__(self, key, size, samplerate, frames):
+        self.key, self.size = key, size
+        self.info = types.SimpleNamespace(samplerate=samplerate, frames=frames, duration=frames / samplerate)
+
+    def __str__(self):
+        return "ref:" + self.key
+
+    def stat(self):
+        return types.SimpleNamespace(st_size=self.size)
+
+
+REFS: dict = {}
+_sf_info = sf.info
+sf.info = lambda f, *a, **k: REFS[f[4:]].info if isinstance(f, str) and f.startswith("ref:") else _sf_info(f, *a, **k)
+_stem_file = server._export_stem_file
+
+
+def _export_stem_file(d, sid, fmt, n, work, offset_s=0.0):
+    shift = bool(n and sid != "drums" and separation.SUB_PARENT.get(sid) != "drums")
+    if fmt == "wav" and not shift and not offset_s and js.hasStem(sid):          # the stem as it is: no copy at all
+        size, sr, frames = js.stemInfo(sid)
+        ref = REFS[f"s{len(REFS)}"] = _Ref(f"s{len(REFS)}", size, sr, frames)
+        js.refStem(ref.key, sid)
+        return ref
+    src = _stem_on_demand(d, sid)
+    out = _stem_file(d, sid, fmt, n, work, offset_s)
+    size = out.stat().st_size
+    info = _sf_info(str(out)) if fmt != "mp3" else types.SimpleNamespace(samplerate=44100, frames=0)
+    ref = REFS[f"f{len(REFS)}"] = _Ref(f"f{len(REFS)}", size, info.samplerate, info.frames)
+    js.refFile(ref.key, str(out))                                                # takes the file out of Python
+    for f in (out, work / f"{sid}_t.wav", src):
+        f.unlink(missing_ok=True)
+    return ref
+
+
+server._export_stem_file = _export_stem_file
+ZIPPED = [False]
+
+
+class _Zip:
+    """zipfile.ZipFile as app/server.py's exports use it: the page puts the entries together."""
+
+    def __init__(self, path, mode="w", compression=0):
+        Path(path).touch()
+        ZIPPED[0] = True
+
+    def write(self, f, arcname):
+        if isinstance(f, _Ref):
+            js.zipRef(arcname, f.key)
+        else:
+            js.zipFile(arcname, str(f))
+
+    def writestr(self, arcname, data):
+        js.zipText(arcname, data)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+server.zipfile = types.SimpleNamespace(ZipFile=_Zip, ZIP_STORED=0)
+
+
+def audio_files(job_id):
+    """Every audio file now in Python's memory: {stem or part id: path}. The page takes the new ones and all are removed."""
+    return json.dumps({f.stem.split("_", 1)[-1] if re.match(r"\d\d_", f.stem) else f.stem: str(f)
+                       for f in (server.WORKSPACE / job_id / "stems").rglob("*.wav")})
+
+
+# ---- the transposed export: the same method as app/pitch.py, without whole-song work arrays -----------------------------
+def _shift_vocoder(y, sr, n_steps, n_fft=4096, hop=1024):
+    n_in, ch = y.shape[0], y.shape[1]
+    ratio = 2.0 ** (n_steps / 12.0)
+    steps = np.arange(0, n_in // hop, 1.0 / ratio)          # nf - 1 = n_in // hop
+    x = np.ascontiguousarray(y.T, dtype=np.float32)
+    res = np.empty((ch, hop * (len(steps) - 1)), np.float32)
+    proxies = [create_proxy(a) for a in (x, res, steps)]
+    bufs = [proxies[0].getBuffer("f32"), proxies[1].getBuffer("f32"), proxies[2].getBuffer("f64")]
+    js.stretch(bufs[0].data, bufs[1].data, ch, n_in, bufs[2].data)
+    for b, p in zip(bufs, proxies):
+        b.release()
+        p.destroy()
+    del x
+    out = np.empty((n_in, ch), np.float32)
+    for c in range(ch):
+        out[:, c] = pitch._fit(librosa.resample(res[c], orig_sr=sr * ratio, target_sr=sr, res_type="soxr_hq")[:, None], n_in)[:, 0]
+    return out
+
+
+pitch.shift_vocoder = _shift_vocoder
+pitch.attack_delay = pitchlite.attack_delay
+pitch._rms = pitchlite.rms
+
+
 # ---- the same numbers, faster than what Pyodide's NumPy / librosa without numba do ------------------------------------
 _einsum = np.einsum
 
@@ -277,6 +397,75 @@ _design = functools.lru_cache(maxsize=512)(lambda args, kw: _real_butter(*args, 
 scipy.signal.butter = _cached_butter
 
 
+# ---- "Split drums" / "Split vocals" block by block: the same blocks as separation.blockwise(), the parts kept by the page ----
+def _lend(send, sid, a, *more):
+    """Hand a float32 array to the page without copying it."""
+    a = np.ascontiguousarray(a, dtype=np.float32)
+    proxy = create_proxy(a)
+    buf = proxy.getBuffer("f32")
+    send(sid, buf.data, *more)
+    buf.release()
+    proxy.destroy()
+
+
+def _split(payload, post, stop):
+    d, part = Path(payload["dir"]), payload["part"]
+    st = {"progress": 0.02, "stage": "Splitting " + part, "warnings": []}
+    post("state", dict(st))
+    try:
+        src = separation.stem_path(d, part)
+        n = _sf_info(str(src)).frames
+        fn, method = (separation._drum_block, "band") if part == "drums" else (separation._vocal_block, "approx")
+        peak, made = 0.0, set()
+        for start, end, a, b in json.loads(dsp_plan(n)):
+            y, _ = sf.read(str(src), start=start, stop=end, dtype="float32", always_2d=True)
+            y = np.repeat(y, 2, axis=1) if y.shape[1] == 1 else y
+            for sid, v in fn(np.ascontiguousarray(y.T)).items():
+                v = np.ascontiguousarray(v[:, a - start:b - start], dtype=np.float32)
+                peak = max(peak, separation._peak(v))
+                _lend(js.partAppend, sid, v)
+                made.add(sid)
+        fmt = audiofmt.job_format(d)
+        gain = np.float32(0.98 / peak if peak > 0.98 else 1.0)
+        rows = []
+        for sid, label in separation.ALL_SUBS:
+            if sid not in made:
+                continue
+            y = np.empty((2, n), np.float32)
+            for c in range(2):
+                js.partRead(sid, c).assign_to(y[c])
+            y = audiofmt.shape_for(y, fmt)
+            if gain != 1.0:
+                y = y * gain
+            _lend(js.writePart, sid, y, y.shape[0], fmt["bits"])
+            db = 20 * np.log10(float(np.sqrt(np.mean(np.square(y, dtype=np.float64)) + 1e-20)) + 1e-12)
+            rows.append({"id": sid, "label": label, "parent": part, "file": f"{part}/{sid}.wav", "color": analysis.STEM_COLORS[part],
+                         "peaks": analysis.waveform_peaks(y, 600), "rms_db": round(db, 1)})
+            del y
+        (d / "stems" / part).mkdir(parents=True, exist_ok=True)
+        write_json(d / "stems" / part / "meta.json", {"method": method})
+        info = read_json(d / "stems.json")
+        info["sub_stems"] = [x for x in info.get("sub_stems", []) if x.get("parent") != part] + rows
+        info["vocal_split_method" if part == "vocals" else "sub_method"] = method
+        write_json(d / "stems.json", info)
+        st.update(status="done", progress=1.0, stage="Done", method=method)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        st.update(status="error", stage="Failed", error=f"{type(e).__name__}: {e}")
+    post("end", st)
+
+
+def _parts_of(d, part):
+    try:
+        return [x for x in read_json(d / "stems.json").get("sub_stems", []) if x.get("parent") == part]
+    except Exception:
+        return []
+
+
+server._sub_info = _parts_of                     # the part files live in the page, their rows in stems.json
+
+
 def _in_process(kind, payload, on_state, cancelled, hook=None):
     final = {}
 
@@ -289,7 +478,7 @@ def _in_process(kind, payload, on_state, cancelled, hook=None):
             js.emit("state", json.dumps(server._public(server.JOBS[payload["job"]["id"]])))
 
     stop = types.SimpleNamespace(is_set=lambda: False)
-    {"job": jobrunner.run_job, "split": jobrunner.run_split}[kind](payload, post, stop)
+    {"job": jobrunner.run_job, "split": _split}[kind](payload, post, stop)
     return final
 
 
@@ -301,7 +490,7 @@ def load(job_id):
     PRE.clear()
     MEMO.clear()
     path = server._load_job(job_id)["input"]
-    y = _load_audio(__import__("pathlib").Path(path))
+    y = _load_audio(Path(path))
     if y.shape[1] < separation.SR:
         raise ValueError("Audio is shorter than 1 second")
     CACHE[path] = y
@@ -362,6 +551,8 @@ def cleanup(path):
 
 
 def request(method, url, body, upload_name, lossy, job_id=""):
+    ZIPPED[0] = False
+    REFS.clear()
     u = urllib.parse.urlsplit(url)
     query = dict(urllib.parse.parse_qsl(u.query))
     if job_id:                                        # "Retry": the page uploads the file again under the same job id
@@ -381,6 +572,9 @@ def request(method, url, body, upload_name, lossy, job_id=""):
                     LOSSY.add(server.JOBS[j["id"]]["input"])
     except fastapi.HTTPException as e:
         return json.dumps({"status": e.status_code, "text": json.dumps({"detail": e.detail})})
+    if isinstance(res, fastapi.FileResponse) and ZIPPED[0]:
+        cleanup(str(res.path))
+        return json.dumps({"status": 200, "zip": True, "type": res.media_type, "filename": res.filename})
     if isinstance(res, fastapi.FileResponse):
         return json.dumps({"status": 200, "file": str(res.path), "type": res.media_type,
                            "filename": res.filename or os.path.basename(res.path)})

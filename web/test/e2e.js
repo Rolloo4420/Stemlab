@@ -1,9 +1,28 @@
 /* Drop a file into the built page, wait for the analysis, check the results, try splits and exports.
    usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private] [--no-sw]
+          [--heavy: also every stem transposed]
           [--workers=N] [--threads=N] [--overlap=0|1]        (needs playwright)
    A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
    Exit code 1 when something that should work did not. */
-const fs = require('fs'), path = require('path'), playwright = require('playwright'), serve = require('./serve');
+const fs = require('fs'), path = require('path'), zlib = require('zlib'), playwright = require('playwright'), serve = require('./serve');
+/* every entry of a stored zip against its checksum -> [names] or an error */
+function readZip(file) {
+  const b = fs.readFileSync(file);
+  const end = b.length - 22;
+  if (b.readUInt32LE(end) !== 0x06054b50) throw new Error('not a zip: ' + file);
+  let at = b.readUInt32LE(end + 16);
+  const names = [];
+  for (let i = 0; i < b.readUInt16LE(end + 10); i++) {
+    const method = b.readUInt16LE(at + 10), crc = b.readUInt32LE(at + 16), size = b.readUInt32LE(at + 20), n = b.readUInt16LE(at + 28);
+    const local = b.readUInt32LE(at + 42), name = b.toString('utf8', at + 46, at + 46 + n);
+    const from = local + 30 + b.readUInt16LE(local + 26) + b.readUInt16LE(local + 28);
+    if (method !== 0) throw new Error('unexpected compression in ' + file);
+    if (zlib.crc32 && zlib.crc32(b.subarray(from, from + size)) !== crc) throw new Error(`bad checksum: ${name} in ${file}`);
+    names.push(name);
+    at += 46 + n + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32);
+  }
+  return names;
+}
 const [song, out, ...flags] = process.argv.slice(2);
 const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chromium').split('=')[1];
 (async () => {
@@ -35,9 +54,9 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
         total += kb / 1024; if (/--type=renderer|-contentproc|WebKitWebProcess/.test(cmd)) biggest = Math.max(biggest, kb / 1024);
       } catch (e) { /* gone */ }
     }
-    mem.now = Math.round(biggest); mem.peak = Math.max(mem.peak, Math.round(total)); mem.renderer = Math.max(mem.renderer, Math.round(biggest));
+    mem.phase = Math.max(mem.phase || 0, Math.round(total)); mem.now = Math.round(biggest); mem.peak = Math.max(mem.peak, Math.round(total)); mem.renderer = Math.max(mem.renderer, Math.round(biggest));
   };
-  const sampler = fs.existsSync('/proc/self/smaps_rollup') ? setInterval(sample, 700) : null;
+  const sampler = fs.existsSync('/proc/self/smaps_rollup') ? setInterval(sample, 300) : null;
   await page.goto(`http://127.0.0.1:${server.address().port}/stemlab/?${flags.filter((f) => f.startsWith('--') && f.includes('=') && !f.startsWith('--browser=')).map((f) => f.slice(2)).join('&')}`);
   await page.waitForTimeout(2500);                        // the service worker reloads the page once
   const version = (profile ? browser.browser() : browser) ? (profile ? browser.browser() : browser).version() : await page.evaluate(() => navigator.userAgent);
@@ -61,7 +80,10 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     if (line !== last) { console.log(((Date.now() - t0) / 1000).toFixed(1), line, job.error || '', 'renderer now ' + mem.now + ' MB'); last = line; }
     if (['done', 'error', 'cancelled'].includes(job.status) || (job.status === 'none' && job.error)) break;
   }
-  const result = { browser: which, version, ...env, peak_MB_analysis: { ...mem }, wall_s: (Date.now() - t0) / 1000, times: await page.evaluate(() => window.STEMLAB_TIMES || null), job };
+  const phases = {};
+  const phase = (name) => { phases[name] = mem.phase; mem.phase = 0; };      // peak of all browser processes since the last call
+  phase('analysis');
+  const result = { browser: which, version, ...env, phases_MB: phases, peak_MB_analysis: { ...mem }, wall_s: (Date.now() - t0) / 1000, times: await page.evaluate(() => window.STEMLAB_TIMES || null), job };
   if (job.status === 'done') {
     // the page asks once a second: wait until IT has the stems (the original alone is playable earlier)
     await page.waitForFunction(() => S.stemsRendered && !S.loadingStems && Object.keys(S.buffers).length > 1, null, { timeout: 60000 });
@@ -84,12 +106,16 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
       const from = Date.now();
       const [d] = await Promise.all([page.waitForEvent('download', { timeout: +(process.env.E2E_EXPORT_S || 45) * 1000 }), act()]);
       if (!/\.wav$/.test(d.suggestedFilename())) console.log('export:', d.suggestedFilename(), ((Date.now() - from) / 1000).toFixed(0), 's, renderer now', mem.now, 'MB');
-      const to = file || path.join(out, d.suggestedFilename()); await d.saveAs(to); return path.basename(to) + ' ' + fs.statSync(to).size;
+      const to = file || path.join(out, d.suggestedFilename()); await d.saveAs(to);
+      const size = fs.statSync(to).size, inside = /\.zip$/.test(to) ? readZip(to) : null;
+      if (inside) { console.log('  zip:', inside.length, 'files, checksums correct'); fs.rmSync(to); }        // large, and checked
+      return path.basename(to) + ' ' + size + (inside ? ' ' + inside.length + ' files' : '');
     };
     for (const id of ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx']) {
       await save(() => page.evaluate(([j, s]) => { const a = document.createElement('a'); a.href = `/api/jobs/${j}/stems/${s}.wav`; a.download = ''; document.body.append(a); a.click(); a.remove(); }, [job.id, id]), path.join(stems, id + '.wav'));
     }
     fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(result, null, 1));
+    phase('play_and_stem_downloads');
     if (!flags.includes('--no-extras')) {
       result.downloads = [];
       const clickHref = (href) => () => page.evaluate((h) => { const a = document.createElement('a'); a.href = h; a.download = ''; document.body.append(a); a.click(); a.remove(); }, href);
@@ -101,7 +127,9 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
       result.downloads.push(await save(() => page.click('#exZip')));
       result.downloads.push(await save(() => page.click('#exAls')));
       result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?fmt=flac&transpose=2&start_downbeat=1&quantize=1/16&stems=bass,melody`)));
+      if (flags.includes('--heavy')) result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?transpose=2`)));
       await page.click('#exClose');
+      phase('exports');
       result.settings = await page.evaluate(async (id) => (await (await fetch(`/api/jobs/${id}/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tempo_scale: 2, key: 'C major' }) })).json()), job.id).then((s) => ({ bpm: s.tempo.bpm, key: s.key.name }));
       for (const part of ['Split drums', 'Split vocals']) {
         const t = Date.now();
@@ -110,6 +138,9 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
         console.log(part, ((Date.now() - t) / 1000).toFixed(1), 's, renderer now', mem.now, 'MB');
       }
       await page.screenshot({ path: path.join(out, 'splits.png'), fullPage: true });
+      phase('splits');
+      result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?stems=drums,kick,snare,hats,lead,backing`)));
+      phase('export_parts');
     }
   } else await page.screenshot({ path: path.join(out, 'failed.png') });
   clearInterval(sampler); result.peak_MB_session = mem;

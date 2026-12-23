@@ -55,12 +55,9 @@
     pending.forEach((p) => p.reject(reason)); pending.clear();
   }
   /* Finished jobs live in the page (Blobs). Python gets one back when it is asked to do something with it. */
-  const STEM_IDS = ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx'];
   async function hydrate(j) {
     if (!j.saved || (pyHeld === j && j.gen === pyGen)) return;
-    const files = { ...j.saved };
-    STEM_IDS.forEach((s, i) => { if (j.stems.has(s)) files[`stems/0${i + 1}_${s}.wav`] = j.stems.get(s); });
-    await call({ op: 'restore', job: j.pub.id, files });
+    await call({ op: 'restore', job: j.pub.id, files: j.saved });    // the small files; audio is lent per request
     pyHeld = j; j.gen = pyGen;
   }
   async function keep(j) { j.saved = await call({ op: 'dump', job: j.pub.id }); }
@@ -459,7 +456,9 @@
 
   /* ---------------- the /api routes */
   const reply = (status, obj) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
-  const blobReply = (blob, name) => new Response(blob, { status: 200, headers: { 'content-type': blob.type || 'application/octet-stream', 'x-filename': encodeURIComponent(name || 'download') } });
+  /* `file`: the Blob itself, so that a download does not copy it (an export can be hundreds of MB) */
+  const blobReply = (blob, name) => Object.assign(new Response(blob, { status: 200, headers: { 'content-type': blob.type || 'application/octet-stream', 'x-filename': encodeURIComponent(name || 'download') } }), { file: blob });
+  const PY_LIMIT_MB = 600;       // Python's memory only grows: above this the worker is replaced after the request
   async function api(url, opts) {
     const u = new URL(url, location.href), path = u.pathname.slice(u.pathname.indexOf('/api/'));
     const method = (opts.method || 'GET').toUpperCase();
@@ -508,10 +507,19 @@
     if (active) return reply(409, { detail: 'Please wait until the song that is being analysed has finished.' });
     try {
       await hydrate(j);
-      const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '' });
-      if (r.data) {
-        const file = new Blob([r.data], { type: r.type });
-        release(r.data);                                              // an export can be hundreds of MB
+      const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '',
+        session: SESSION, job: j.pub.id, stems: Object.fromEntries(j.stems) });
+      for (const [sid, blob] of Object.entries(r.added)) j.stems.set(sid, blob);
+      console.debug(`request ${method} ${path.split('/').pop()}: Python heap ${r.heapMB} MB`);
+      const trim = () => {                       // the next request starts a new one; warmed up later, when memory has settled
+        if (r.heapMB <= PY_LIMIT_MB || active) return;
+        killPython(new Error('restart'));
+        setTimeout(() => { if (!pyw) startPython(); }, 20000);
+      };
+      if (r.blob || r.data) {
+        const file = r.blob || new Blob([r.data], { type: r.type });
+        if (r.data) release(r.data);
+        trim();
         return blobReply(file, r.filename);
       }
       const body = JSON.parse(r.text);
@@ -524,6 +532,7 @@
           await keep(j);
         }
       }
+      trim();
       return reply(r.status, body);
     } catch (e) { return reply(500, { detail: friendly(e.message) }); }
   }
@@ -535,7 +544,7 @@
     const r = await api(href, {});
     if (!r.ok) { alert((await r.json()).detail); return; }
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(await r.blob());
+    a.href = URL.createObjectURL(r.file || await r.blob());
     a.download = decodeURIComponent(r.headers.get('x-filename'));
     console.debug('saving ' + a.download);
     document.body.append(a); a.click(); a.remove();
