@@ -62,14 +62,19 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   }
   const result = { browser: which, version, ...env, peak_MB_analysis: { ...mem }, wall_s: (Date.now() - t0) / 1000, times: await page.evaluate(() => window.STEMLAB_TIMES || null), job };
   if (job.status === 'done') {
+    // the page asks once a second: wait until IT has the stems (the original alone is playable earlier)
+    await page.waitForFunction(() => S.stemsRendered && !S.loadingStems && Object.keys(S.buffers).length > 1, null, { timeout: 60000 });
     await page.waitForSelector('#playBtn:not([disabled])', { timeout: 60000 });
+    const audio = () => page.evaluate(() => (typeof S !== 'undefined' && S.ctx ? { state: S.ctx.state, clock: +S.ctx.currentTime.toFixed(2), playing: S.playing, loading: !!S.loadingStems, buffers: Object.keys(S.buffers).length, disabled: document.getElementById('playBtn').disabled } : null));
+    result.before_play = await audio();
     await page.click('#playBtn');
+    await page.waitForTimeout(1000);
+    result.after_play = await audio();
     await page.waitForFunction(() => /[1-9]/.test(document.getElementById('timeCur').dataset.v || ''), null, { timeout: 15000 }).catch(() => {});
     result.playing_time = await page.evaluate(() => { const e = document.getElementById('timeCur'); return e.dataset.v || e.textContent; });
     await page.click('#playBtn');
     result.ui = await page.evaluate(() => Object.fromEntries(['bpmBig', 'keyBig', 'camBig', 'scaleBig', 'energyBig', 'chordProg'].map((i) => { const e = document.getElementById(i); return [i, e.dataset.v || e.textContent]; })));
     result.stem_rows = await page.locator('#stems > *').count();
-    result.audio = await page.evaluate(() => (typeof S !== 'undefined' && S.ctx ? { state: S.ctx.state, clock: S.ctx.currentTime, playing: S.playing, loading: !!S.loadingStems } : null));
     result.note = await page.evaluate(() => (document.getElementById('webStatus') || {}).textContent || '');
     await page.screenshot({ path: path.join(out, 'results.png') });
     await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
@@ -116,7 +121,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   else {
     if (result.stem_rows !== 8) failed.push('stem rows: ' + result.stem_rows);
     for (const f of fs.readdirSync(path.join(out, 'stems'))) if (fs.statSync(path.join(out, 'stems', f)).size < 1000) failed.push('empty stem ' + f);
-    if (!/[1-9]/.test(result.playing_time)) failed.push('playback did not advance: ' + result.playing_time + ' ' + JSON.stringify(result.audio));
+    if (!/[1-9]/.test(result.playing_time)) failed.push('playback did not advance: ' + result.playing_time + ' ' + JSON.stringify([result.before_play, result.after_play]));
   }
   failed.push(...result.problems.filter((p) => !p.startsWith('warning:') && !p.startsWith('requestfailed: blob:')));
   if (outside.length) failed.push('requests to other sites: ' + outside.join(' '));
