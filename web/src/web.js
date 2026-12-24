@@ -607,7 +607,7 @@
   async function api(url, opts) {
     const u = new URL(url, location.href), path = u.pathname.slice(u.pathname.indexOf('/api/'));
     const method = (opts.method || 'GET').toUpperCase();
-    if (path === '/api/engines') return reply(200, { demucs: true, quick: true, device: 'cpu', label: 'CPU', platform: /Mac/.test(navigator.platform) ? 'mac' : /Win/.test(navigator.platform) ? 'win' : 'other', low_memory: true, desktop: false, neural: { package: true }, basic_pitch: false, export_dir: '' });
+    if (path === '/api/engines') return reply(200, { demucs: true, quick: true, device: 'cpu', label: 'CPU', platform: /Mac/.test(navigator.platform) ? 'mac' : /Win/.test(navigator.platform) ? 'win' : 'other', low_memory: true, desktop: false, neural: { package: true }, basic_pitch: false, export_dir: 'the folder you choose' });
     if (path === '/api/estimate') {
       const d = +u.searchParams.get('duration') || 210;
       return reply(200, { seconds: { standard: d * speed() + 4, fast: d * speed() + 4, high: d * highSpeed() + 30, quick: d * 0.35 + 4 }, device: 'cpu', measured: !!localStorage.getItem('stemlab.web.speed') });
@@ -663,6 +663,11 @@
     if (rest === '/split/drums/cancel' && j.stopDrums) { j.stopDrums(); return reply(200, { ok: true }); }
     if (active) return reply(409, { detail: 'Please wait until the song that is being analysed has finished.' });
     try {
+      let into = null;                                  // the folder is asked for first, while the click still counts
+      if (rest === '/export-to-folder') {
+        try { into = await window.showDirectoryPicker({ id: 'stemlab-export', mode: 'readwrite' }); }
+        catch (e) { return reply(400, { detail: e.name === 'AbortError' ? 'No folder was chosen.' : 'This browser did not allow the folder (' + e.message + '). Use Download ZIP.' }); }
+      }
       await hydrate(j);
       const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '',
         session: SESSION, job: j.pub.id, stems: Object.fromEntries(j.stems) });
@@ -673,6 +678,15 @@
         killPython(new Error('restart'));
         setTimeout(() => { if (!pyw) startPython(); }, 20000);
       };
+      if (r.folder) {
+        const folder = await into.getDirectoryHandle(r.folder, { create: true });
+        for (const e of r.entries) {
+          const w = await (await folder.getFileHandle(e.name, { create: true })).createWritable();
+          await w.write(e.blob); await w.close();
+        }
+        trim();
+        return reply(200, { ok: true, folder: `${into.name}/${r.folder}`, files: r.files, revealed: true });
+      }
       if (r.blob || r.data) {
         const file = r.blob || new Blob([r.data], { type: r.type });
         if (r.data) release(r.data);
@@ -745,6 +759,7 @@
   window.addEventListener('beforeunload', (e) => { if (active || drumBusy || lib.saving) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('DOMContentLoaded', async () => {
     if (!supported) return status('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
+    if (window.showDirectoryPicker) document.documentElement.classList.add('can-folder');     // Chrome and Edge
     powerChoice();
     notesChoice();
     for (const id of ['quality', 'engine']) document.getElementById(id).addEventListener('change', highNote);

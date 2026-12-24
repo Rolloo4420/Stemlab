@@ -1,6 +1,7 @@
 /* things that only exist in the installed app */
-#revealBtn, #exGo, #exDest, #deviceChip, .draghandle { display: none !important; }
+#revealBtn, #deviceChip, .draghandle { display: none !important; }
 .t-toast .btn { display: none !important; }
 #webStatus { margin-top: 8px; }
 #webStorage { margin-top: 8px; }
 #webStorage select { font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; padding: 1px 6px; }
+html:not(.can-folder) #exGo, html:not(.can-folder) #exDest { display: none !important; }

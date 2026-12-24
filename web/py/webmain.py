@@ -321,6 +321,21 @@ class _Zip:
 
 
 server.zipfile = types.SimpleNamespace(ZipFile=_Zip, ZIP_STORED=0)
+# "Export to folder": app/server.py writes into its export folder; here its copies become entries the page writes out
+EXPORTS = Path("/export")
+
+
+def _copy_out(src, dst, **kw):
+    if Path(dst).parent.parent != EXPORTS:
+        return shutil.copyfile(src, dst, **kw)
+    if isinstance(src, _Ref):
+        js.zipRef(Path(dst).name, src.key)
+    else:
+        js.zipFile(Path(dst).name, str(src))
+
+
+server.shutil = types.SimpleNamespace(**{**vars(shutil), "copyfile": _copy_out})
+server.export_root = lambda: EXPORTS
 
 
 def audio_files(job_id):
@@ -685,6 +700,12 @@ def request(method, url, body, upload_name, lossy, job_id=""):
                     LOSSY.add(server.JOBS[j["id"]]["input"])
     except fastapi.HTTPException as e:
         return json.dumps({"status": e.status_code, "text": json.dumps({"detail": e.detail})})
+    if u.path.endswith("/export-to-folder") and isinstance(res, dict):
+        folder = Path(res["folder"])
+        if (folder / "report.json").exists():
+            js.zipText("report.json", (folder / "report.json").read_text(encoding="utf-8"))
+        shutil.rmtree(EXPORTS, ignore_errors=True)
+        return json.dumps({"status": 200, "folder": folder.name, "files": res["files"]})
     if isinstance(res, fastapi.FileResponse) and ZIPPED[0]:
         cleanup(str(res.path))
         return json.dumps({"status": 200, "zip": True, "type": res.media_type, "filename": res.filename})

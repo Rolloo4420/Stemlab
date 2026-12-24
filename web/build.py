@@ -37,6 +37,7 @@ WORDING = [
     ("(the AI karaoke model could not be loaded)", "(the browser version has no AI karaoke model)"),
     ("'DrumSep: kick, snare, toms, hats, cymbals. Downloads about 438 MB the first time and can take many minutes.'",
      "'DrumSep: kick, snare, toms, cymbals (with the hi-hat). Downloads about 170 MB the first time; you see how long it will take before it starts.'"),
+    ("`) and opens it in ${FOLDER_APP[S.platform]}, ready to drag into Ableton. `", "`), ready to drag into Ableton. `"),
     ("(kick, snare, toms, hats, ride + crash as cymbals)", "(kick, snare, toms, and cymbals including the hi-hat)"),
 ]
 

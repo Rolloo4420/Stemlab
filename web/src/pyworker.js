@@ -88,11 +88,12 @@ async function prepareZip(m, count) {
     await root.removeEntry('export' + (exports_ - 2), { recursive: true });
   } catch (e) { /* none */ }
 }
-async function finishZip() {
+async function finishZip(loose) {                // loose: the entries themselves, for "Export to folder"
   const refs = {};
   for (const [key, f] of Object.entries(zip.refs)) refs[key] = f.blob && f.append ? await f.blob() : f;
   for (const f of zip.scratch.slice(zip.used)) await f.remove();
-  return self.makeZip(zip.entries.map((e) => ({ name: e.name, blob: e.blob || refs[e.ref] })));
+  const entries = zip.entries.map((e) => ({ name: e.name, blob: e.blob || refs[e.ref] }));
+  return loose ? entries : self.makeZip(entries);
 }
 self.writeMp3 = (path, data, channels) => {      // data: the channels one after another
   const n = data.length / channels;
@@ -202,8 +203,10 @@ const ops = {
   async request(m) {
     if (m.upload) py.FS.writeFile('/tmp/upload', new Uint8Array(m.upload.data));
     have = m.stems || {}; loaded = new Set(); zip = null;
-    const exporting = /\/export(-als)?(\?|$)/.test(m.url);
-    if (exporting) await prepareZip(m, (new URLSearchParams(m.url.split('?')[1] || '').get('stems') || '').split(',').filter(Boolean).length || STEMS.length);
+    if (/\/export(-als|-to-folder)?(\?|$)/.test(m.url)) {
+      const query = (new URLSearchParams(m.url.split('?')[1] || '').get('stems') || '').split(',').filter(Boolean);
+      await prepareZip(m, query.length || (m.body && (JSON.parse(m.body).stems || []).length) || STEMS.length);
+    }
     if (/fmt=mp3|\.mp3(\?|$)/.test(m.url) || /"fmt":"mp3"/.test(m.body || '')) await self.loadMp3(base);
     const added = {};
     const split = m.method === 'POST' && m.url.match(/\/split\/(drums|vocals)(\?|$)/);
@@ -212,11 +215,12 @@ const ops = {
     try {
       r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || ''));
       if (r.zip) r.blob = await finishZip();
+      if (r.folder) r.entries = await finishZip(true);
       if (r.file) { r.data = py.FS.readFile(r.file); bridge.cleanup(r.file); }
     } finally {
       await takeParts(added);
       if (m.job) await takeAudio(m, added);
-      if (zip && !(r && r.zip)) for (const f of zip.scratch) await f.remove();
+      if (zip && !(r && (r.zip || r.folder))) for (const f of zip.scratch) await f.remove();
       have = {}; zip = null;
     }
     r.added = added;

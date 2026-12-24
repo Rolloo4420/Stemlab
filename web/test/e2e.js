@@ -43,6 +43,8 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   const browser = profile ? await type.launchPersistentContext(profile, { ...options, ...channel }) : await type.launch(channel);
   const page = await browser.newPage(profile ? {} : options);
   const problems = [];
+  /* the folder dialog cannot be driven: where the browser has it, hand out a folder of its private storage instead */
+  await page.addInitScript(() => { if (window.showDirectoryPicker) window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('e2e-export', { create: true }); });
   if (flags.includes('--no-storage')) await page.addInitScript(() => { navigator.storage.getDirectory = () => Promise.reject(new DOMException('refused', 'SecurityError')); });
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'debug') console.log('  ' + m.text()); if (['error', 'warning'].includes(m.type())) problems.push(m.type() + ': ' + m.text()); });
@@ -159,7 +161,20 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
       const seconds = await page.evaluate(() => S.duration);
       if (!result.mp3_samples || result.mp3_samples.length !== 1 || Math.abs(result.mp3_samples[0] / 44100 - seconds) > 0.02) problems.push(`MP3 length: ${result.mp3_samples} samples for ${seconds} s`);
       if (flags.includes('--heavy')) result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?transpose=2`)));
-      await page.click('#exClose');
+      const canFolder = await page.evaluate(() => !!window.showDirectoryPicker);
+      if (canFolder !== (await page.locator('#exGo').isVisible())) problems.push('"Export to folder" should show exactly where the browser can do it');
+      if (canFolder) {
+        await page.click('#exGo');
+        await page.waitForSelector('text=/Exported [0-9]+ files to /', { timeout: 60000 }).catch(() => problems.push('export to folder: no confirmation'));
+        result.folder = await page.evaluate(async () => {
+          const out = [], root = await (await navigator.storage.getDirectory()).getDirectoryHandle('e2e-export');
+          for await (const name of root.keys()) for await (const [file, h] of (await root.getDirectoryHandle(name)).entries()) out.push(`${name}/${file} ${(await h.getFile()).size}`);
+          await (await navigator.storage.getDirectory()).removeEntry('e2e-export', { recursive: true });
+          return out.sort();
+        });
+        console.log('folder export:', result.folder.length, 'files');
+        if (result.folder.filter((f) => /\.wav [0-9]{4,}$/.test(f)).length !== 8 || !result.folder.some((f) => /report\.json/.test(f))) problems.push('export to folder: ' + result.folder.join(', '));
+      } else await page.click('#exClose');
       phase('exports');
       result.settings = await page.evaluate(async (id) => (await (await fetch(`/api/jobs/${id}/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tempo_scale: 2, key: 'C major' }) })).json()), job.id).then((s) => ({ bpm: s.tempo.bpm, key: s.key.name }));
       for (const part of ['Split drums', 'Split vocals']) {
