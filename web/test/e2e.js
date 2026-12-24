@@ -44,7 +44,11 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   const page = await browser.newPage(profile ? {} : options);
   const problems = [];
   /* the folder dialog cannot be driven: where the browser has it, hand out a folder of its private storage instead */
-  await page.addInitScript(() => { if (window.showDirectoryPicker) window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('e2e-export', { create: true }); });
+  await page.addInitScript(() => {
+    const storage = navigator.storage.getDirectory.bind(navigator.storage);      // kept: --no-storage takes it away
+    if (window.showDirectoryPicker) window.showDirectoryPicker = async () => (await storage()).getDirectoryHandle('e2e-export', { create: true });
+    window.E2E_STORAGE = storage;
+  });
   if (flags.includes('--no-storage')) await page.addInitScript(() => { navigator.storage.getDirectory = () => Promise.reject(new DOMException('refused', 'SecurityError')); });
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'debug') console.log('  ' + m.text()); if (['error', 'warning'].includes(m.type())) problems.push(m.type() + ': ' + m.text()); });
@@ -129,8 +133,10 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     if (!high && better && result.transcribers.join() !== 'basic-pitch' && !result.transcribers.includes('basic-pitch')) problems.push('Basic Pitch was not used: ' + result.transcribers + ' ' + job.warnings);
     if (!better && !high && result.transcribers.join() !== 'cqt') problems.push('standard notes expected: ' + result.transcribers);
     result.note = await page.evaluate(() => (document.getElementById('webStatus') || {}).textContent || '');
-    await page.screenshot({ path: path.join(out, 'results.png') });
-    await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
+    /* pictures for a person to look at: a slow one (WebKit on a runner) says nothing about the page, the steps below do */
+    const shot = (name, opts) => page.screenshot({ path: path.join(out, name), ...opts }).catch((e) => console.log('no picture', name, e.message.split('\n')[0]));
+    await shot('results.png');
+    await shot('results_full.png', { fullPage: true });
     const stems = path.join(out, 'stems'); fs.mkdirSync(stems, { recursive: true });
     const save = async (act, file) => {
       const from = Date.now();
@@ -167,9 +173,9 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
         await page.click('#exGo');
         await page.waitForSelector('text=/Exported [0-9]+ files to /', { timeout: 60000 }).catch(() => problems.push('export to folder: no confirmation'));
         result.folder = await page.evaluate(async () => {
-          const out = [], root = await (await navigator.storage.getDirectory()).getDirectoryHandle('e2e-export');
+          const out = [], root = await (await window.E2E_STORAGE()).getDirectoryHandle('e2e-export');
           for await (const name of root.keys()) for await (const [file, h] of (await root.getDirectoryHandle(name)).entries()) out.push(`${name}/${file} ${(await h.getFile()).size}`);
-          await (await navigator.storage.getDirectory()).removeEntry('e2e-export', { recursive: true });
+          await (await window.E2E_STORAGE()).removeEntry('e2e-export', { recursive: true });
           return out.sort();
         });
         console.log('folder export:', result.folder.length, 'files');

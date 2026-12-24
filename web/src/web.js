@@ -389,7 +389,8 @@
   /* ---------------- saved songs (library.js) */
   const lib = window.STEMLAB_LIBRARY;
   const note = (text, kind) => { if (typeof toast === 'function') toast(text, kind || 'warn'); else console.warn(text); };
-  const libReady = lib.open().then((found) => {
+  let openLibrary;                                         // called once it is clear that the page stays (see isolate)
+  const libReady = new Promise((ok) => { openLibrary = ok; }).then(() => lib.open()).then((found) => {
     for (const { meta, stems, saved, original } of found) {
       const written = {};
       for (const [sid, blob] of stems) written[sid] = { name: meta.stems[sid], blob };
@@ -786,6 +787,7 @@
   }
   window.addEventListener('beforeunload', (e) => { if (active || drumBusy || lib.saving) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('DOMContentLoaded', async () => {
+    if (!supported) openLibrary();
     if (!supported) return status('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
     if (window.showDirectoryPicker) document.documentElement.classList.add('can-folder');     // Chrome and Edge
     powerChoice();
@@ -794,6 +796,9 @@
     new MutationObserver(highNote).observe(document.getElementById('queue'), { childList: true });
     cleanStorage();
     libReady.then(showStorage);
-    if (!(await isolate())) startPython();              // warm up while the user picks a file
+    const reloading = await isolate();
+    if (reloading) return;                                    // a reload would cut the storage worker off while it loads
+    openLibrary();
+    startPython();                                            // warm up while the user picks a file
   });
 })();
