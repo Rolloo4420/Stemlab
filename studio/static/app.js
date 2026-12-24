@@ -848,12 +848,12 @@ function addSplitControls(st, ui, row, ctrls) {
     note = h('div', { class: 'sub note-small kids-note' });
     const method = isDrums ? S.info.sub_method : S.info.vocal_split_method;
     note.textContent = isDrums
-      ? (method === 'model' ? 'Separated from the drums stem by the DrumSep AI model (kick, snare, toms, hats, ride + crash as cymbals). While these rows are shown they play instead of the Drums row above.'
+      ? (method === 'model' ? 'Separated from the drums stem by the DrumSep AI model (kick, snare, toms, and cymbals including the hi-hat). While these rows are shown they play instead of the Drums row above.'
         : 'Split from the drums stem by frequency band (kick < 150 Hz, snare 150 Hz–6.5 kHz, hats/perc above); nothing is removed, the three add up to Drums. While these rows are shown they play instead of the Drums row above.')
       : (method === 'model' ? 'Lead / backing from the karaoke AI model (Mel-Band RoFormer). Lead + Backing = Vocals. While these rows are shown they play instead of the Vocals row above.'
         : 'APPROXIMATE split: lead = what is centred in the stereo image, backing = what is wide (the browser version has no AI karaoke model). Lead + Backing = Vocals. Sources panned centre will blur together.');
     kidsBox.append(note);
-    if (isDrums && method !== 'model') kidsBox.append(h('button', { class: 'btn sm', type: 'button', id: 'aiDrumsBtn', text: 'Use the AI drum model (slow)', title: 'DrumSep: kick, snare, toms, hats, cymbals. Downloads about 438 MB the first time and can take many minutes.', onclick: () => ui.startSplit('model') }));
+    if (isDrums && method !== 'model') kidsBox.append(h('button', { class: 'btn sm', type: 'button', id: 'aiDrumsBtn', text: 'Use the AI drum model (slow)', title: 'DrumSep: kick, snare, toms, cymbals (with the hi-hat). Downloads about 170 MB the first time; you see how long it will take before it starts.', onclick: () => ui.startSplit('model') }));
     ui.kids = kids.map((k) => k.id);
     kids.forEach((sb) => kidsBox.append(buildKidRow(sb, st)));
     requestAnimationFrame(drawAllWaves);
@@ -1627,7 +1627,7 @@ function updateExportDest() {
   const track = (recentList.find((j) => j.id === S.jobId) || {}).name || '<track>';
   const d = $('exDest'); d.textContent = '';
   d.append('Export to folder writes into ', h('code', { text: `${S.exportDir || '~/Music/StemLab'}/${track}/` }), ' (files like ', h('code', { text: exportSample() }),
-    `) and opens it in ${FOLDER_APP[S.platform]}, ready to drag into Ableton. ` + ($('exStart').checked ? 'Every stem and MIDI file starts on the first downbeat, so dropping them at bar 1 lines them up with the grid.' : 'All stems keep the original timeline (full length from 0:00).'));
+    `), ready to drag into Ableton. ` + ($('exStart').checked ? 'Every stem and MIDI file starts on the first downbeat, so dropping them at bar 1 lines them up with the grid.' : 'All stems keep the original timeline (full length from 0:00).'));
 }
 function openExport() { openModal('exportDlg'); updateExportKey(); updateExportDest(); }
 function closeExport() { closeModal('exportDlg'); }

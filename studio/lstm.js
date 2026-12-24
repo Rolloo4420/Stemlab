@@ -14,11 +14,21 @@ async function createLstm(base, layers, blob, threads) {
   let code = await get('relaxed'), kind = 'relaxed';
   if (!WebAssembly.validate(code)) { code = await get('simd'); kind = 'simd'; }     // Safari has no relaxed SIMD yet
   const module = await WebAssembly.compile(code);
-  const memory = new WebAssembly.Memory({ initial: 2048, maximum: 2048, shared });
+  /* 128 MB holds the small network's layers; the large one (High quality) grows it */
+  const big = layers.some((l) => l.H > 128);
+  const memory = new WebAssembly.Memory({ initial: 2048, maximum: big ? 16384 : 2048, shared });
   const wasm = (await WebAssembly.instantiate(module, { env: { memory } })).exports;
 
   let top = (wasm.__heap_base.value + 15) & ~15;
-  const alloc = (bytes) => { const at = top; top = (top + bytes + 63) & ~63; if (top > memory.buffer.byteLength) throw new Error('out of memory in the LSTM kernel'); return at; };
+  const alloc = (bytes) => {
+    const at = top;
+    top = (top + bytes + 63) & ~63;
+    const short = top - memory.buffer.byteLength;
+    if (short > 0) {
+      try { memory.grow(Math.ceil(short / 65536)); } catch (e) { throw new Error('out of memory in the LSTM kernel'); }
+    }
+    return at;
+  };
   const floats = (at, n) => new Float32Array(memory.buffer, at, n);
   /* weights, packed once */
   const packed = layers.map((l) => {

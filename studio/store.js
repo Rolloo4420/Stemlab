@@ -2,13 +2,13 @@
    Without it (private windows, very old browsers, a full disk) they are kept in memory instead. One folder per open page
    and job; folders of pages that are gone are removed when the next page opens (see web.js). */
 'use strict';
-self.openStore = async function (session, job, needBytes) {
+self.openStore = async function (session, job, needBytes) {             // session null: a saved song's own folder
   let dir = null;
   try {
     const est = navigator.storage.estimate ? await navigator.storage.estimate() : null;
     if (!est || !est.quota || est.quota - (est.usage || 0) > needBytes) {
-      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('stemlab', { create: true });
-      dir = await (await root.getDirectoryHandle(session, { create: true })).getDirectoryHandle(job, { create: true });
+      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(session ? 'stemlab' : 'stemlab-songs', { create: true });
+      dir = await (session ? await root.getDirectoryHandle(session, { create: true }) : root).getDirectoryHandle(job, { create: true });
     }
   } catch (e) { dir = null; }
   return dir;
@@ -41,6 +41,7 @@ self.scratchFile = async function (dir, name) {
       }
       parts.push(new Blob([bytes]));
     },
+    onDisk() { return !!h; },
     read() { return h ? fromDisk().buffer : new FileReaderSync().readAsArrayBuffer(new Blob(parts)); },
     async blob() {
       if (h) { await h.flush(); await h.close(); return file.getFile(); }

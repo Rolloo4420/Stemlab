@@ -55,18 +55,16 @@
     pending.forEach((p) => p.reject(reason)); pending.clear();
   }
   /* Finished jobs live in the page (Blobs). Python gets one back when it is asked to do something with it. */
-  const STEM_IDS = ['drums', 'bass', 'midbass', 'pad', 'chords', 'melody', 'vocals', 'sfx'];
   async function hydrate(j) {
     if (!j.saved || (pyHeld === j && j.gen === pyGen)) return;
-    const files = { ...j.saved };
-    STEM_IDS.forEach((s, i) => { if (j.stems.has(s)) files[`stems/0${i + 1}_${s}.wav`] = j.stems.get(s); });
-    await call({ op: 'restore', job: j.pub.id, files });
+    await call({ op: 'restore', job: j.pub.id, files: j.saved });    // the small files; audio is lent per request
     pyHeld = j; j.gen = pyGen;
   }
-  async function keep(j) { j.saved = await call({ op: 'dump', job: j.pub.id }); }
+  async function keep(j) { j.saved = await call({ op: 'dump', job: j.pub.id }); persist(j); }
   function onPyEvent(m) {
     const d = m.data, j = jobs.get(d.id);
     if (!j || j.pub.status === 'cancelled') return;
+    if (m.event === 'stage') return stage(j, Math.max(j.pub.progress || 0, d.progress), d.text);
     // stems are offered to the player only once Python has finished and freed its memory (a 5 min song needs both)
     const progress = Math.max(j.pub.progress || 0, 0.45 + 0.55 * ((d.progress || 0) - 0.45) / 0.55);    // never backwards
     j.pub = { ...d, progress: Math.min(1, progress), status: 'running', stems_ready: false, stems_info: undefined, has_original: true, eta_s: null };
@@ -92,42 +90,50 @@
   }
 
   /* ---------------- separation workers */
-  let modelBytes = null;
   async function sha256(buf) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join(''); }
-  async function model(report) {
-    if (modelBytes) return modelBytes;
-    const url = BASE + CFG.model.file + '?v=' + CFG.model.sha256.slice(0, 12);
+  /* A model file, in one piece or several: downloaded once (kept in the browser's cache), checked against its SHA-256. */
+  async function fetchModel(spec, report) {
+    const parts = spec.parts || [{ file: spec.file, size: spec.size, sha256: spec.sha256 }];
     let cache = null;
     try { cache = await caches.open('stemlab-model'); } catch (e) { /* private window */ }
-    let res = cache && await cache.match(url), buf;
-    if (!res) {
-      res = await realFetch(url);
+    const out = new Uint8Array(spec.size), damaged = 'The downloaded AI model is damaged. Reload the page.';
+    let done = 0;
+    for (const part of parts) {
+      const url = BASE + part.file + '?v=' + part.sha256.slice(0, 12), into = out.subarray(done, done + part.size);
+      const hit = cache && await cache.match(url);
+      if (hit) {
+        const buf = await hit.arrayBuffer();
+        if (buf.byteLength === part.size && await sha256(buf) === part.sha256) { into.set(new Uint8Array(buf)); done += part.size; release(new Uint8Array(buf)); continue; }
+        await cache.delete(url);
+      }
+      const res = await realFetch(url);
       if (!res.ok) throw new Error('Could not download the AI model (HTTP ' + res.status + '). Check the connection and press Retry.');
-      const total = CFG.model.size, out = new Uint8Array(total), reader = res.body.getReader();
+      const reader = res.body.getReader();
       let got = 0;
       for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (got + value.length > total) throw new Error('The downloaded AI model is damaged. Reload the page.');
-        out.set(value, got); got += value.length;
-        report(`downloading the AI model, first visit only (${got >> 20} of ${total >> 20} MB)`);
+        const { done: end, value } = await reader.read();
+        if (end) break;
+        if (got + value.length > part.size) throw new Error(damaged);
+        into.set(value, got); got += value.length;
+        report(`downloading the AI model, first time only (${(done + got) >> 20} of ${spec.size >> 20} MB)`);
       }
-      buf = out.buffer;
-      if (got !== total || await sha256(buf) !== CFG.model.sha256) throw new Error('The downloaded AI model is damaged. Reload the page.');
-      if (cache) { try { await cache.put(url, new Response(buf.slice(0))); } catch (e) { /* storage full */ } }
-    } else {
-      buf = await res.arrayBuffer();
-      if (await sha256(buf) !== CFG.model.sha256) { await cache.delete(url); return model(report); }
+      if (got !== part.size) throw new Error(damaged);
+      const copy = out.slice(done, done + part.size);
+      if (await sha256(copy) !== part.sha256) throw new Error(damaged);
+      if (cache) { try { await cache.put(url, new Response(copy)); } catch (e) { /* storage full */ } }
+      done += part.size;
     }
-    modelBytes = buf;
-    return buf;
+    return out.buffer;
   }
+  let modelBytes = null;                               // the standard model stays in memory, the large one does not
+  const model = async (report, high) => (high ? fetchModel(CFG.models.high, report) : (modelBytes = modelBytes || await fetchModel(CFG.model, report)));
   /* Several chunks at once, each in its own copy of the model, beat more threads on one chunk. A copy takes about 0.6 GB
      while it runs, so normally two. Threads inside a copy need the service worker's headers (shared memory). */
   const power = () => localStorage.getItem('stemlab.web.power') || 'normal';
   const cores = () => navigator.hardwareConcurrency || 4;
-  function plan() {
+  function plan(high) {
     const q = new URLSearchParams(location.search), n = cores(), iso = self.crossOriginIsolated, mode = power();
+    if (high) return { workers: 1, threads: +q.get('threads') || (iso && mode !== 'low' ? Math.min(4, n) : 1), overlap: mode !== 'low' };     // one copy takes 1.5 GB
     const small = navigator.deviceMemory && navigator.deviceMemory <= 4;      // only Chromium says
     let workers, threads;
     if (mode === 'low' || small) {
@@ -227,11 +233,11 @@
     if (sd < 1e-7 || silent) return { sources: [whole(), whole(), whole(), whole()], split: false };
     /* drums and vocals are stems; bass and "other" are only needed until the DSP split has read them */
     const stems = { 0: whole(), 3: whole() }, rest = [1, 2].map(() => [pieces(n), pieces(n)]);
-    const length = Math.min(n, CHUNK), p = plan(), count = Math.min(only || p.workers, chunkCount(n, FADE));
+    const high = j.quality === 'high', length = Math.min(n, CHUNK), p = plan(high), count = Math.min(only || p.workers, chunkCount(n, FADE));
     const starts = [], fades = [], weight = new Float32Array(n);
     let fade = FADE;
-    const bytes = await model((t) => stage(j, 0.01, 'Separating: ' + t));
-    stage(j, 0.014, 'Separating: loading SCNet');
+    let bytes = await model((t) => stage(j, 0.01, 'Separating: ' + t), high);
+    stage(j, 0.014, high ? 'Separating: loading SCNet large' : 'Separating: loading SCNet');
     const split = await dspSplit(j, n, rest, p.overlap);
     const arrived = [];
     let prefix = 0, final = 0;          // chunks added in a row, and the samples that no later chunk will change
@@ -285,7 +291,7 @@
           if (done === starts.length && upcoming() === null) return resolve();
           predict();
           const q = done / total();
-          stage(j, Math.max(j.pub.progress, 0.02 + 0.43 * q), `Separating (SCNet) ${Math.floor(100 * q)}%` + (j.how.faster ? `. Faster settings are on to save time: about ${clock(j.finishS)} in total` : ''));
+          stage(j, Math.max(j.pub.progress, 0.02 + 0.43 * q), `Separating (${high ? 'SCNet large' : 'SCNet'}) ${Math.floor(100 * q)}%` + (j.how.faster ? `. Faster settings are on to save time: about ${clock(j.finishS)} in total` : ''));
         });
         /* the measured pace, from the end of the first round of chunks */
         const predict = () => {
@@ -294,7 +300,7 @@
           if (done < mark.done + 2 * count) return;                     // two rounds: one is too noisy
           const each = (now - mark.now) / (done - mark.done);
           j.finishS = now + each * (total() - done) + perAudioSecond() * n / SR + 3;
-          if (j.how.faster || j.finishS <= timeLimit() - 5 || total() - done < 2 * count) return;
+          if (high || j.how.faster || j.finishS <= timeLimit() - 5 || total() - done < 2 * count) return;     // High was asked for as it is
           j.how.faster = true;
           fade = FAST_FADE;
           /* without shared memory each copy has one core: one more copy where cores are free (about 0.6 GB) */
@@ -308,6 +314,7 @@
             feed(w);
           });
           w.postMessage({ op: 'init', base: BASE, model: bytes, threads });
+          if (high && workers.length > 1) { release(new Uint8Array(bytes)); bytes = null; }     // the large model: one worker
         };
         j.how = { cores: cores() };
         for (let k = 0; k < count; k++) start(only ? 1 : p.threads);
@@ -322,10 +329,27 @@
   /* ---------------- jobs */
   /* seconds of work per second of audio: measured on the last song, before that a guess from the cores */
   const speed = () => +(localStorage.getItem('stemlab.web.speed') || (cores() >= 8 ? 0.4 : cores() >= 4 ? 0.6 : 1.4));
+  /* High quality: SCNet large and Basic Pitch. Measured: 2.8 s per second of audio on 4 cores, most of it the network,
+     which without shared memory has a single core. */
+  const highSpeed = () => +(localStorage.getItem('stemlab.web.high') || (!self.crossOriginIsolated ? 7.5 : cores() >= 8 ? 1.7 : cores() >= 4 ? 2.8 : 5));
+  function highNote() {
+    const sel = document.getElementById('quality'), host = document.getElementById('estNote'), engine = document.getElementById('engine');
+    if (!sel || !host) return;
+    let el = document.getElementById('webHigh');
+    if (!el) { el = document.createElement('div'); el.id = 'webHigh'; el.className = 'note'; el.setAttribute('role', 'status'); host.before(el); }
+    el.hidden = sel.value !== 'high' || engine.value !== 'demucs';
+    if (el.hidden) return;
+    const files = typeof S !== 'undefined' ? S.files : [];
+    Promise.all(files.map((f) => fileDuration(f))).then((d) => {
+      const known = d.reduce((a, b) => a + b, 0), seconds = (known || 210) * highSpeed() + 30;
+      el.textContent = `High quality downloads a ${Math.round(CFG.models.high.size / 1e6)} MB model the first time and needs about 2 GB more memory than Fast. On this computer ${known ? 'it' : 'a 3.5 minute song'} will take about ${Math.max(1, Math.round(seconds / 60))} minute${seconds < 90 ? '' : 's'}${localStorage.getItem('stemlab.web.high') ? '' : ' (a first guess)'}.`
+        + (self.crossOriginIsolated ? '' : ' This window allows only one processor core, so it is several times slower.');
+    });
+  }
   function eta(j) {
     if (!['queued', 'running'].includes(j.pub.status) || !j.pub.duration) return null;
     if (j.finishS) return Math.max(1, Math.round(j.finishS - (performance.now() - j.t0) / 1000));
-    const total = j.pub.duration * speed() + 4;
+    const total = j.pub.duration * (j.quality === 'high' ? highSpeed() : speed()) + 4;
     return Math.max(1, Math.round(total * (1 - (j.pub.progress || 0))));
   }
   function stage(j, progress, text) {
@@ -351,21 +375,76 @@
     for (let k = 0; k < c; k++) for (let i = 0; i < n; i++) data[i * c + k] = chans[k][i];
     return out;
   }
-  async function addJob(file, fields, jobId) {
+  async function addJob(file, fields, jobId) {        // fields.notes: 'bp' = Basic Pitch
     const lossy = LOSSY.test(file.name);
     const data = lossy ? await decode(file) : await file.arrayBuffer();
     const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy }, jobId }, [data]);
     if (r.status >= 400) throw new Error(JSON.parse(r.text).detail);
     const pub = JSON.parse(r.text).jobs[0];
     pub.has_original = true;
-    const j = { pub, stems: new Map(), file, lossy, engine: fields.engine, sent: Date.now() };
+    const j = { pub, stems: new Map(), file, lossy, engine: fields.engine, quality: fields.quality, notes: fields.notes, sent: Date.now() };
     jobs.set(pub.id, j);
     return j;
+  }
+  /* ---------------- saved songs (library.js) */
+  const lib = window.STEMLAB_LIBRARY;
+  const note = (text, kind) => { if (typeof toast === 'function') toast(text, kind || 'warn'); else console.warn(text); };
+  let openLibrary;                                         // called once it is clear that the page stays (see isolate)
+  const libReady = new Promise((ok) => { openLibrary = ok; }).then(() => lib.open()).then((found) => {
+    for (const { meta, stems, saved, original } of found) {
+      const written = {};
+      for (const [sid, blob] of stems) written[sid] = { name: meta.stems[sid], blob };
+      jobs.set(meta.id, { pub: meta.pub, stems, saved, file: original, lossy: meta.lossy, engine: meta.engine, written, hasOriginal: true, persisted: true });
+    }
+    showStorage();
+  });
+  function showStorage() {
+    const host = document.getElementById('recentCard');
+    if (!host) return;
+    let el = document.getElementById('webStorage');
+    if (!el) {
+      el = document.createElement('div'); el.id = 'webStorage'; el.className = 'note';
+      el.append(document.createElement('span'), ' ');
+      const sel = document.createElement('select'); sel.id = 'webLimit'; sel.setAttribute('aria-label', 'Storage for saved songs');
+      for (const gb of [1, 3, 6, 12]) sel.add(new Option(`keep up to ${gb} GB`, gb));
+      sel.value = String(lib.limit() / 1e9);
+      sel.addEventListener('change', () => { localStorage.setItem('stemlab.web.limit', sel.value); makeRoom(0, []).then(showStorage); });
+      el.append(sel); host.append(el);
+    }
+    el.querySelector('select').hidden = !lib.ok;
+    el.querySelector('span').textContent = lib.ok
+      ? `Songs are saved in this browser: ${(lib.total() / 1e9).toFixed(2)} GB used. When full, the oldest is removed.`
+      : 'This window cannot save songs (a private window?): they are gone when the tab is closed.';
+  }
+  const openSong = () => (typeof S !== 'undefined' && S.jobId) || '';
+  async function makeRoom(need, keepIds) {
+    let gone = await lib.surplus(need, [...keepIds, openSong()]);
+    if (!gone.length) return;
+    for (const [id] of gone) { await lib.remove(id); jobs.delete(id); }
+    note(`Storage for saved songs is full: removed ${gone.map((g) => '"' + g[1] + '"').join(', ')} (the oldest).`);
+    if (typeof loadRecent === 'function') loadRecent();
+  }
+  function persist(j) {                                    // in order, one save of a song at a time
+    if (!lib.ok || j.pub.status !== 'done') return;
+    lib.saving++;
+    j.saving = (j.saving || Promise.resolve()).then(async () => {
+      if (!jobs.has(j.pub.id)) return;                     // deleted meanwhile
+      try {
+        await lib.save(j);
+        j.persisted = true;
+        await makeRoom(0, [j.pub.id]);
+      } catch (e) {
+        await lib.remove(j.pub.id);
+        j.persisted = false; j.written = {}; j.hasOriginal = false;
+        note(`"${j.file.name}" could not be saved for later (${e.message}). Export what you need before closing the tab.`);
+      }
+      showStorage();
+    }).finally(() => { lib.saving--; });
   }
   /* memory: finished songs stay (playable, exportable) while together they are short; the oldest go first */
   const KEEP_SECONDS = 9 * 60;
   async function evict(next) {
-    const done = [...jobs.values()].filter((o) => o !== next && !['queued', 'running'].includes(o.pub.status));
+    const done = [...jobs.values()].filter((o) => o !== next && !o.persisted && !['queued', 'running'].includes(o.pub.status));
     const forget = (old) => { jobs.delete(old.pub.id); discard(old.pub.id); };
     let total = next.pub.duration + done.reduce((t, o) => t + (o.pub.duration || 0), 0);
     for (const old of done) {
@@ -375,7 +454,7 @@
     }
   }
   async function pump() {
-    if (active) return;
+    if (active || drumBusy) return;
     const j = queue.shift();
     if (!j) return;
     active = j;
@@ -418,22 +497,30 @@
         const why = total > timeLimit() ? `This song needs about ${clock(total)} on this computer, more than ${clock(timeLimit())}` : `To finish this song within ${clock(timeLimit())}`;
         j.pub.warnings = [...(j.pub.warnings || []), `${why}: the last part was separated with less overlap between chunks.`];
       }
-      const { pub, stems } = await call({ op: 'run', session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
+      await libReady;
+      if (lib.ok) { lib.lock(j.pub.id); await makeRoom(j.pub.duration * 44100 * 4 * 10, [j.pub.id]); }
+      const { pub, stems, inSong } = await call({ op: 'run', better: j.notes === 'bp', library: lib.ok, session: SESSION, job: j.pub.id, sources, split: sep.split, seconds: j.pub.duration, warnings: j.pub.warnings || [] }, transfer)
         .catch((e) => { if (j.pub.status !== 'cancelled') killPython(e); throw e; });   // Python errors are caught inside: this is a crash
       lap('python_s');
-      if (pub.status === 'done' && j.engine !== 'quick' && pub.duration > 60) localStorage.setItem('stemlab.web.after', ((performance.now() - after) / 1000 / pub.duration).toFixed(3));
+      if (pub.status === 'done' && j.engine !== 'quick' && j.notes !== 'bp' && pub.duration > 60) localStorage.setItem('stemlab.web.after', ((performance.now() - after) / 1000 / pub.duration).toFixed(3));
       if (pub.status === 'done') {
         stage(j, 0.99, 'Finishing');
         for (const [name, blob] of Object.entries(stems)) j.stems.set(name, blob);
-        await keep(j);
+        j.written = {}; j.hasOriginal = false;
+        for (const [sid, name] of Object.entries(inSong)) j.written[sid] = { name, blob: stems[sid] };
+        j.saved = await call({ op: 'dump', job: j.pub.id });
         const fresh = queue.length === 0;
         if (fresh) { killPython(new Error('restart')); startPython(); }       // gives the analysis memory back
       }
       pub.has_original = true;
       j.pub = pub;
+      if (pub.status === 'done') persist(j); else lib.remove(j.pub.id);
       times.total_s = (performance.now() - t0) / 1000;
       window.STEMLAB_TIMES = { ...times, ...j.how };
-      if (pub.status === 'done' && j.engine !== 'quick') localStorage.setItem('stemlab.web.speed', (times.total_s / pub.duration).toFixed(3));
+      if (pub.status === 'done' && j.engine !== 'quick') {
+        if (j.quality === 'high') localStorage.setItem('stemlab.web.high', (times.total_s / pub.duration).toFixed(3));
+        else if (j.notes !== 'bp') localStorage.setItem('stemlab.web.speed', (times.total_s / pub.duration).toFixed(3));
+      }
     } catch (e) {
       if (j.pub.status !== 'cancelled') {
         console.error(e);
@@ -457,21 +544,109 @@
     return reply(200, { ok: true, status: 'cancelled' });
   }
 
+  /* ---------------- the AI drum split (drumsplit.js, drumworker.js) */
+  let drumBusy = null;                                    // the job being split
+  /* The network needs about 1.7 GB. For that long the page lets go of its decoded playback audio (1.3 GB for a 5 minute
+     song; it is decoded again from the stems afterwards) and the Python worker is stopped. */
+  function unloadAudio(j) {
+    if (typeof S !== 'object' || S.jobId !== j.pub.id || S.loadingStems) return [];
+    if (S.playing) S.offset = pos();
+    S.playing = false; stopSources(); setPlayLabel(false);
+    const ids = Object.keys(S.buffers).filter((id) => id !== 'original');
+    for (const id of ids) delete S.buffers[id];
+    S.sources = {};
+    $('playBtn').disabled = true; $('loadText').textContent = 'Playback is paused while the drums are split';
+    return ids;
+  }
+  async function reloadAudio(j, ids) {
+    if (!ids.length) return;
+    for (const id of ids) {
+      if (S.jobId !== j.pub.id) return;
+      try { S.buffers[id] = await decodeStem(j.pub.id, { id }); } catch (e) { console.error(e); }
+    }
+    if (S.jobId !== j.pub.id) return;
+    $('playBtn').disabled = false; $('loadText').textContent = '';
+    applyGains(); drawAllWaves();
+  }
+  /* seconds per second of audio: measured on the last split, before that a guess (one 10 s chunk per 7.5 s of song) */
+  const drumSpeed = () => +(localStorage.getItem('stemlab.web.drum') || (!self.crossOriginIsolated ? 4 : cores() >= 8 ? 0.8 : cores() >= 4 ? 1.3 : 2.5));
+  async function startDrums(j) {
+    const minutes = Math.max(1, Math.round((j.pub.duration * drumSpeed() + 10) / 60));
+    const text = `Kick, snare, toms and cymbals (with the hi-hat) by the DrumSep model. It downloads ${Math.round(CFG.models.drumsep.size / 1e6)} MB the first time, needs about 1.7 GB of memory (playback pauses meanwhile), and takes about ${minutes} minute${minutes > 1 ? 's' : ''} for this song on this computer${localStorage.getItem('stemlab.web.drum') ? '' : ' (a first guess)'}.`;
+    const ok = typeof confirmDialog === 'function' ? await confirmDialog('Split the drums with AI?', text, 'Split') : window.confirm(text);
+    if (!ok) return reply(200, { status: 'cancelled' });
+    if (drumBusy || active) return reply(409, { detail: 'Please wait until the current work has finished.' });
+    drumBusy = j;
+    const st = j.drum = { status: 'running', progress: 0, stage: 'Loading the drum model', method: null, warnings: [] };
+    let stopped = false, run = null;
+    j.stopDrums = () => { stopped = true; if (run) run.stop(); };
+    (async () => {
+      const t0 = performance.now();
+      const unloaded = unloadAudio(j), PARTS = ['kick', 'snare', 'hats', 'toms', 'cymbals'];
+      if (pyw && !active) killPython(new Error('restart'));
+      try {
+        const bytes = await fetchModel(CFG.models.drumsep, (t) => { st.stage = 'Drum model: ' + t; });
+        if (stopped) throw new Error('cancelled');
+        const channels = await readStem(j.stems.get('drums'));
+        const threads = power() === 'low' ? 1 : Math.min(4, cores());
+        run = window.STEMLAB_DRUMS(channels, bytes, threads, (q, left) => {
+          st.progress = 0.02 + 0.93 * q;
+          st.stage = 'Splitting the drums (AI)' + (left ? `, about ${clock(left)} left` : '');
+        });
+        const res = await run.done;
+        if (!pyw) startPython();
+        st.progress = 0.96; st.stage = 'Writing the drum parts';
+        await hydrate(j);
+        const r = await call({ op: 'parts', job: j.pub.id, session: SESSION, part: 'drums', method: 'model', ids: res.ids, blobs: res.blobs, length: res.length, peak: res.peak });
+        if (!jobs.has(j.pub.id)) return;
+        for (const sid of ['kick', 'snare', 'hats', 'toms', 'cymbals']) j.stems.delete(sid);     // the band split's parts
+        for (const [sid, blob] of Object.entries(r.added)) j.stems.set(sid, blob);
+        await refresh(j);
+        localStorage.setItem('stemlab.web.drum', ((performance.now() - t0) / 1000 / j.pub.duration).toFixed(3));
+        await reloadAudio(j, unloaded.filter((id) => !PARTS.includes(id)));     // the parts are loaded by the app itself
+        Object.assign(st, { status: 'done', progress: 1, stage: 'Done', method: 'model' });
+      } catch (e) {
+        if (!pyw) startPython();
+        await reloadAudio(j, unloaded);
+        if (stopped) Object.assign(st, { status: 'cancelled', stage: 'Cancelled' });
+        else { console.error(e); Object.assign(st, { status: 'error', stage: 'Failed', error: friendly(e.message) }); }
+      } finally { drumBusy = null; j.stopDrums = null; pump(); }
+    })();
+    return reply(200, st);
+  }
+  /* a stem as [left, right] floats */
+  async function readStem(blob) {
+    const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const buf = await new Ctx(2, 2, SR).decodeAudioData(await blob.arrayBuffer());
+    return [buf.getChannelData(0), buf.getChannelData(Math.min(1, buf.numberOfChannels - 1))];
+  }
+  /* the page's copy of the job after Python changed it */
+  async function refresh(j) {
+    const p = JSON.parse((await call({ op: 'request', method: 'GET', url: '/api/jobs/' + j.pub.id })).text);
+    p.has_original = true;
+    j.pub = p;
+    await keep(j);
+  }
+
   /* ---------------- the /api routes */
   const reply = (status, obj) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
-  const blobReply = (blob, name) => new Response(blob, { status: 200, headers: { 'content-type': blob.type || 'application/octet-stream', 'x-filename': encodeURIComponent(name || 'download') } });
+  /* `file`: the Blob itself, so that a download does not copy it (an export can be hundreds of MB) */
+  const blobReply = (blob, name) => Object.assign(new Response(blob, { status: 200, headers: { 'content-type': blob.type || 'application/octet-stream', 'x-filename': encodeURIComponent(name || 'download') } }), { file: blob });
+  const PY_LIMIT_MB = 600;       // Python's memory only grows: above this the worker is replaced after the request
   async function api(url, opts) {
     const u = new URL(url, location.href), path = u.pathname.slice(u.pathname.indexOf('/api/'));
     const method = (opts.method || 'GET').toUpperCase();
-    if (path === '/api/engines') return reply(200, { demucs: true, quick: true, device: 'cpu', label: 'CPU', platform: /Mac/.test(navigator.platform) ? 'mac' : /Win/.test(navigator.platform) ? 'win' : 'other', low_memory: true, desktop: false, neural: { package: true }, basic_pitch: false, export_dir: '' });
+    if (path === '/api/engines') return reply(200, { demucs: true, quick: true, device: 'cpu', label: 'CPU', platform: /Mac/.test(navigator.platform) ? 'mac' : /Win/.test(navigator.platform) ? 'win' : 'other', low_memory: true, desktop: false, neural: { package: true }, basic_pitch: false, export_dir: 'the folder you choose' });
     if (path === '/api/estimate') {
       const d = +u.searchParams.get('duration') || 210;
-      return reply(200, { seconds: { standard: d * speed() + 4, fast: d * speed() + 4, quick: d * 0.35 + 4 }, device: 'cpu', measured: !!localStorage.getItem('stemlab.web.speed') });
+      return reply(200, { seconds: { standard: d * speed() + 4, fast: d * speed() + 4, high: d * highSpeed() + 30, quick: d * 0.35 + 4 }, device: 'cpu', measured: !!localStorage.getItem('stemlab.web.speed') });
     }
+    await libReady;                                                  // the saved songs come first
     if (path === '/api/jobs' && method === 'POST') {
       try {
         if (!supported) throw new Error('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
-        const fd = opts.body, fields = { engine: fd.get('engine') || 'demucs', quality: 'fast' }, added = [];
+        const fd = opts.body, engine = fd.get('engine') || 'demucs', high = engine === 'demucs' && fd.get('quality') === 'high';
+        const fields = { engine, quality: high ? 'high' : 'fast', notes: high ? 'bp' : notesMode() }, added = [];     // High: Basic Pitch too, as in the desktop app
         status('Preparing the engine (the first visit downloads about ' + CFG.firstVisitMB + ' MB)…');
         for (const f of fd.getAll('files')) added.push(await addJob(f, fields));
         status('');
@@ -491,39 +666,68 @@
     if (s && j.stems.has(s[1])) return blobReply(j.stems.get(s[1]), `${j.pub.name}_${s[1]}.wav`);
     if (!rest && method === 'GET') return reply(200, j.pub);          // the page's copy is kept up to date
     if (!rest && method === 'DELETE') {
-      if (running) return reply(409, { detail: 'Job is running' });
+      if (running || drumBusy === j) return reply(409, { detail: 'Job is running' });
       jobs.delete(m[1]);
       discard(m[1]);
+      await (j.saving || null);
+      await lib.remove(m[1]);
+      showStorage();
       return reply(200, { ok: true });
     }
     if (rest === '/retry') {                          // the upload is still here: run it again
       if (running || !['error', 'cancelled'].includes(j.pub.status)) return reply(409, { detail: 'Only a failed or cancelled job can be retried' });
       try {
-        const n = await addJob(j.file, { engine: j.engine, quality: 'fast' }, j.pub.id);
+        const n = await addJob(j.file, { engine: j.engine, quality: 'fast', notes: j.notes }, j.pub.id);
         queue.push(n); setTimeout(pump, 0);
         return reply(200, n.pub);
       } catch (e) { return reply(500, { detail: friendly(e.message) }); }
     }
     if (!j.saved) return reply(409, { detail: 'Please wait until the analysis has finished.' });
+    if (rest === '/split/drums' && method === 'POST' && u.searchParams.get('method') === 'model') {
+      if (drumBusy === j) return reply(200, j.drum);
+      if (drumBusy || active) return reply(409, { detail: 'Please wait until the current work has finished.' });
+      return startDrums(j);
+    }
+    if (rest === '/split/drums' && method === 'GET' && j.drum) return reply(200, j.drum);
+    if (rest === '/split/drums/cancel' && j.stopDrums) { j.stopDrums(); return reply(200, { ok: true }); }
     if (active) return reply(409, { detail: 'Please wait until the song that is being analysed has finished.' });
     try {
+      let into = null;                                  // the folder is asked for first, while the click still counts
+      if (rest === '/export-to-folder') {
+        try { into = await window.showDirectoryPicker({ id: 'stemlab-export', mode: 'readwrite' }); }
+        catch (e) { return reply(400, { detail: e.name === 'AbortError' ? 'No folder was chosen.' : 'This browser did not allow the folder (' + e.message + '). Use Download ZIP.' }); }
+      }
       await hydrate(j);
-      const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '' });
-      if (r.data) {
-        const file = new Blob([r.data], { type: r.type });
-        release(r.data);                                              // an export can be hundreds of MB
+      const r = await call({ op: 'request', method, url: path + u.search, body: typeof opts.body === 'string' ? opts.body : '',
+        session: SESSION, job: j.pub.id, stems: Object.fromEntries(j.stems) });
+      for (const [sid, blob] of Object.entries(r.added)) j.stems.set(sid, blob);
+      console.debug(`request ${method} ${path.split('/').pop()}: Python heap ${r.heapMB} MB`);
+      const trim = () => {                       // the next request starts a new one; warmed up later, when memory has settled
+        if (r.heapMB <= PY_LIMIT_MB || active) return;
+        killPython(new Error('restart'));
+        setTimeout(() => { if (!pyw) startPython(); }, 20000);
+      };
+      if (r.folder) {
+        const folder = await into.getDirectoryHandle(r.folder, { create: true });
+        for (const e of r.entries) {
+          const w = await (await folder.getFileHandle(e.name, { create: true })).createWritable();
+          await w.write(e.blob); await w.close();
+        }
+        trim();
+        return reply(200, { ok: true, folder: `${into.name}/${r.folder}`, files: r.files, revealed: true });
+      }
+      if (r.blob || r.data) {
+        const file = r.blob || new Blob([r.data], { type: r.type });
+        if (r.data) release(r.data);
+        trim();
         return blobReply(file, r.filename);
       }
       const body = JSON.parse(r.text);
       if (r.status < 400) {
         if (rest.startsWith('/split/')) body.warnings = [];          // the page's own note says which split this is
-        if (method === 'POST' && (rest === '/settings' || rest.startsWith('/split/'))) {     // remember what changed
-          const p = JSON.parse((await call({ op: 'request', method: 'GET', url: '/api/jobs/' + j.pub.id })).text);
-          p.has_original = true;
-          j.pub = p;
-          await keep(j);
-        }
+        if (method === 'POST' && (rest === '/settings' || rest.startsWith('/split/'))) await refresh(j);     // remember what changed
       }
+      trim();
       return reply(r.status, body);
     } catch (e) { return reply(500, { detail: friendly(e.message) }); }
   }
@@ -535,7 +739,7 @@
     const r = await api(href, {});
     if (!r.ok) { alert((await r.json()).detail); return; }
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(await r.blob());
+    a.href = URL.createObjectURL(r.file || await r.blob());
     a.download = decodeURIComponent(r.headers.get('x-filename'));
     console.debug('saving ' + a.download);
     document.body.append(a); a.click(); a.remove();
@@ -569,11 +773,32 @@
     sel.addEventListener('change', () => localStorage.setItem('stemlab.web.power', sel.value));
     label.append(sel); host.insertBefore(label, before);
   }
-  window.addEventListener('beforeunload', (e) => { if (active) { e.preventDefault(); e.returnValue = ''; } });
+  const notesMode = () => localStorage.getItem('stemlab.web.notes') || 'fast';
+  function notesChoice() {
+    const host = document.querySelector('#uploadCard .controls'), before = host && host.querySelector('.spacer');
+    if (!before) return;
+    const label = document.createElement('label'); label.className = 'field'; label.innerHTML = '<span class="lbl">Notes &amp; MIDI</span>';
+    const sel = document.createElement('select'); sel.id = 'webNotes';
+    for (const [v, t] of [['fast', 'Standard'], ['bp', 'Better (Basic Pitch): slower']]) sel.add(new Option(t, v));
+    sel.value = notesMode();
+    sel.title = 'Better uses the Basic Pitch model, as the desktop app does in High mode. It adds about a minute to a 5 minute song.';
+    sel.addEventListener('change', () => localStorage.setItem('stemlab.web.notes', sel.value));
+    label.append(sel); host.insertBefore(label, before);
+  }
+  window.addEventListener('beforeunload', (e) => { if (active || drumBusy || lib.saving) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('DOMContentLoaded', async () => {
+    if (!supported) openLibrary();
     if (!supported) return status('This browser is too old for StemLab. Use a current Firefox or Chrome, or Safari 16.4 or newer.');
+    if (window.showDirectoryPicker) document.documentElement.classList.add('can-folder');     // Chrome and Edge
     powerChoice();
+    notesChoice();
+    for (const id of ['quality', 'engine']) document.getElementById(id).addEventListener('change', highNote);
+    new MutationObserver(highNote).observe(document.getElementById('queue'), { childList: true });
     cleanStorage();
-    if (!(await isolate())) startPython();              // warm up while the user picks a file
+    libReady.then(showStorage);
+    const reloading = await isolate();
+    if (reloading) return;                                    // a reload would cut the storage worker off while it loads
+    openLibrary();
+    startPython();                                            // warm up while the user picks a file
   });
 })();

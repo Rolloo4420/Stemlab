@@ -66,11 +66,16 @@ itself. Each Python wheel is copied whole, so it carries its own licence files.
 | SoundFile | BSD-3-Clause | github.com/bastibe/python-soundfile |
 | libsndfile (inside SoundFile's wheel; with FLAC, Ogg, Vorbis, Opus: BSD) | LGPL-2.1-or-later | github.com/libsndfile/libsndfile |
 | python-soxr and libsoxr | LGPL-2.1-or-later | github.com/dofuuz/python-soxr |
+| LAME 3.100 compiled to WebAssembly (`vendor/lame/mp3.wasm`, a separate file; MP3 export) | LGPL-2.0-or-later (`vendor/lame/LGPL-2.0.txt`) | sourceforge.net/projects/lame/files/lame/3.100 |
+| wasm-media-encoders 0.7.0 (the build of LAME and its JavaScript) | MIT, Copyright (c) arseneyr | github.com/arseneyr/wasm-media-encoders |
 | mido, cffi, platformdirs | MIT | their PyPI pages |
+| Basic Pitch ONNX model (`model/basic_pitch/`, with its LICENSE and NOTICE; optional "Better" notes) | Apache-2.0, Copyright Spotify AB | github.com/spotify/basic-pitch |
 | msgpack | Apache-2.0 | github.com/msgpack/msgpack-python |
 | packaging | Apache-2.0 or BSD-2-Clause | github.com/pypa/packaging |
 | typing_extensions | PSF-2.0 | github.com/python/typing_extensions |
-| SCNet small weights, converted to ONNX (`model/scnet.onnx`) | released in MIT repositories (no separate weights licence) | ZFTurbo/Music-Source-Separation-Training, release `v.1.0.6` |
+| SCNet small weights, converted to ONNX (`model/scnet.bin`) | released in MIT repositories (no separate weights licence) | ZFTurbo/Music-Source-Separation-Training, release `v.1.0.6` |
+| SCNet large weights, converted to ONNX (`model/scnet_large.bin.*`; High quality) | released in MIT repositories (no separate weights licence) | ZFTurbo/Music-Source-Separation-Training, release `v1.0.9` |
+| Demucs (the model code the DrumSep export is made with; not served) | MIT, Copyright (c) Meta Platforms | github.com/facebookresearch/demucs |
 
 The LGPL libraries are unmodified builds from the Pyodide release above, whose repository holds their build recipes, and
 can be replaced by swapping the wheel in `vendor/pyodide/`.
