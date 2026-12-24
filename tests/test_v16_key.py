@@ -96,3 +96,20 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("PASS " + name)
+
+
+def test_scale_follows_key_on_relative_tie():
+    """A natural minor notes with A in the bass would read as A natural minor; a C major key makes it C major, with
+    A natural minor kept among the candidates (key and scale never contradict each other on the same seven notes)."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    from app import scales
+    from test_v11_scale import make_events
+    ev = make_events(9, "minor")
+    assert scales.detect_scale(ev)["name"] == "A natural minor"
+    key = analysis.key_info(0, False)
+    sc = scales.detect_scale(ev, key=key)
+    assert sc["name"] == "C major"
+    assert "A natural minor" in [c["name"] for c in sc["candidates"]]
+    key_m = analysis.key_info(9, True)
+    assert scales.detect_scale(make_events(0, "major"), key=key_m)["name"] == "A natural minor"
+    assert scales.detect_scale(make_events(2, "dorian"), key=key)["name"] == "D Dorian"   # modes are left alone
