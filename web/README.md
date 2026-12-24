@@ -55,7 +55,7 @@ None of these is downloaded unless chosen. Files over 90 MB are served in pieces
 - Better notes: Basic Pitch (ONNX, from `app/models/basic_pitch`), the desktop app's High-mode notes. It is part of the site.
 - High quality: SCNet large, 168 MB, plus Basic Pitch. About 14 minutes and 3.4 GB of memory for a 5 minute song on 4
   cores (the page shows its own estimate first).
-- AI drum split: DrumSep (a Hybrid Demucs), 168 MB, run in 10 s pieces. About 3 minutes for a 5 minute song on 4 cores.
+- AI drum split (only with `build.py --ai-drums`, not on the public site: its weights have no licence statement): DrumSep (a Hybrid Demucs), 168 MB, run in 10 s pieces. About 3 minutes for a 5 minute song on 4 cores.
   Playback pauses meanwhile; memory 2.6 GB right after analysis, up to 4 GB after many exports in one session.
 
 ## Licences

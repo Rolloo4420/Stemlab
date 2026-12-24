@@ -82,6 +82,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", default=str(WEB / ".cache"))
     ap.add_argument("--onnx", help="an already exported scnet.onnx")
+    ap.add_argument("--ai-drums", action="store_true", help="include the DrumSep model: its weights have no licence statement, "
+                    "so leave it out of a public site unless their author agrees")
     a = ap.parse_args()
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
@@ -124,12 +126,14 @@ def main() -> None:
         subprocess.run([sys.executable, str(WEB / "export_onnx.py"), str(fetch(cache, ck, lock[ck])), str(large), "large"], check=True)
     subprocess.run([sys.executable, str(WEB / "split_onnx.py"), str(large), str(DIST / "model/scnet_large.bin")], check=True)
     high = pieces(DIST / "model/scnet_large.bin")
-    ck = "model_drumsep.th"                                                    # AI drum split: fetched only when chosen
-    drums = cache / "drumsep.built.onnx"
-    if not drums.exists():
-        subprocess.run([sys.executable, str(WEB / "export_drumsep.py"), str(fetch(cache, ck, lock[ck])), str(drums)], check=True)
-    shutil.copy(drums, DIST / "model/drumsep.onnx")
-    drumsep = pieces(DIST / "model/drumsep.onnx")
+    drumsep = None
+    if a.ai_drums:                                                             # AI drum split: fetched only when chosen
+        ck = "model_drumsep.th"
+        drums = cache / "drumsep.built.onnx"
+        if not drums.exists():
+            subprocess.run([sys.executable, str(WEB / "export_drumsep.py"), str(fetch(cache, ck, lock[ck])), str(drums)], check=True)
+        shutil.copy(drums, DIST / "model/drumsep.onnx")
+        drumsep = pieces(DIST / "model/drumsep.onnx")
     shutil.copytree(WEB / "kernel", DIST / "kernel", ignore=shutil.ignore_patterns("*.c", "*.sh"))
 
     # our own code
@@ -148,10 +152,15 @@ def main() -> None:
     (DIST / "static/app.js").write_text(js, encoding="utf-8")
     for f in (WEB / "src").iterdir():
         shutil.copy(f, DIST / f.name)
-    shutil.copy(ROOT / "THIRD_PARTY_NOTICES.md", DIST)
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    if not drumsep:
+        notices = "".join(x for x in notices.splitlines(True) if "model/drumsep.onnx" not in x)
+        with open(DIST / "web.css", "a", encoding="utf-8") as f:
+            f.write("/* built without the AI drum model */\n#aiDrumsBtn { display: none !important; }\n")
+    (DIST / "THIRD_PARTY_NOTICES.md").write_text(notices, encoding="utf-8")
 
     size = lambda p: p.stat().st_size
-    later = {p["file"] for p in high["parts"] + drumsep["parts"]}                                # not part of the first visit
+    later = {p["file"] for p in high["parts"] + (drumsep["parts"] if drumsep else [])}                                # not part of the first visit
     first = sum(size(f) for f in DIST.rglob("*") if f.is_file() and f.relative_to(DIST).as_posix() not in later)
     cfg = {"model": {"file": "model/scnet.bin", "size": size(model), "sha256": sha256(model)}, "packages": PYODIDE_PKGS + WHEELS,
            "firstVisitMB": round(first / 1e6 / 5) * 5, "models": {"high": high, "drumsep": drumsep}}

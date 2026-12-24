@@ -23,9 +23,6 @@ jobs:
       - name: Build the site
         run: |
           pip install -q torch==2.16.0 numpy==2.5.5 scipy==1.18.1 onnx==1.24.0
-          # only the network definition of Demucs is used (to export the DrumSep weights), so not its dependencies
-          pip install -q einops==0.8.2 julius==0.2.8 tqdm
-          pip install -q --no-deps demucs==4.1.0
           python web/build.py
           pip install -q librosa==1.1.0
           python web/test/fastlib_check.py
@@ -72,9 +69,6 @@ jobs:
       - name: High quality (168 MB model)
         if: ${{ !cancelled() && matrix.browser != 'webkit' }}
         run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/high" --browser=${{ matrix.browser }} --high --no-extras
-      - name: AI drum split (168 MB model)
-        if: ${{ !cancelled() && matrix.browser != 'webkit' }}
-        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/drums" --browser=${{ matrix.browser }} --quick --ai-drums
       - name: 5 min song
         if: ${{ !cancelled() && matrix.browser != 'webkit' }}
         run: node web/test/e2e.js site-test/synth300.wav "$RUNNER_TEMP/out300" --browser=${{ matrix.browser }} --no-extras
