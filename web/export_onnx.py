@@ -1,6 +1,6 @@
-"""SCNet small without its STFT -> ONNX, for onnxruntime-web. The page does the STFT / iSTFT itself (src/sepworker.js).
+"""SCNet (small, or large for High quality) without its STFT -> ONNX, for onnxruntime-web. The page does the STFT / iSTFT itself (src/sepworker.js).
 The two FFT layers inside the network are written as matrix products (fixed size: one 11 s chunk, 476 frames).
-usage: python export_onnx.py CHECKPOINT OUT.onnx        (needs torch and onnx)"""
+usage: python export_onnx.py CHECKPOINT OUT.onnx [small|large]        (needs torch and onnx)"""
 import math
 import sys
 from pathlib import Path
@@ -11,12 +11,12 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import scnet  # noqa: E402
 
-ckpt, out = sys.argv[1], sys.argv[2]
+ckpt, out, size = sys.argv[1], sys.argv[2], (sys.argv[3:] or ["small"])[0]
 sd = torch.load(ckpt, map_location="cpu", weights_only=True)
 for k in ("state", "state_dict", "best_state"):
     if k in sd:
         sd = sd[k]
-m = scnet.build("small")
+m = scnet.build(size)
 m.load_state_dict(sd)
 m.eval()
 N, hop, F = scnet.CHUNK, 1024, 2049

@@ -418,6 +418,39 @@ def _lend(send, sid, a, *more):
     proxy.destroy()
 
 
+def _write_parts(d, part, made, peak, n, method):
+    """The parts (float, held by the page) as WAVs in the job's format, and their rows in stems.json."""
+    fmt = audiofmt.job_format(d)
+    gain = np.float32(0.98 / peak if peak > 0.98 else 1.0)
+    rows = []
+    for sid, label in separation.ALL_SUBS:
+        if sid not in made:
+            continue
+        y = np.empty((2, n), np.float32)
+        for c in range(2):
+            js.partRead(sid, c).assign_to(y[c])
+        y = audiofmt.shape_for(y, fmt)
+        if gain != 1.0:
+            y = y * gain
+        _lend(js.writePart, sid, y, y.shape[0], fmt["bits"])
+        db = 20 * np.log10(float(np.sqrt(np.mean(np.square(y, dtype=np.float64)) + 1e-20)) + 1e-12)
+        rows.append({"id": sid, "label": label, "parent": part, "file": f"{part}/{sid}.wav", "color": analysis.STEM_COLORS[part],
+                     "peaks": analysis.waveform_peaks(y, 600), "rms_db": round(db, 1)})
+        del y
+    (d / "stems" / part).mkdir(parents=True, exist_ok=True)
+    write_json(d / "stems" / part / "meta.json", {"method": method})
+    info = read_json(d / "stems.json")
+    info["sub_stems"] = [x for x in info.get("sub_stems", []) if x.get("parent") != part] + rows
+    info["vocal_split_method" if part == "vocals" else "sub_method"] = method
+    write_json(d / "stems.json", info)
+
+
+def finish_parts(job_id, part, method, ids, n, peak):
+    """Parts that the page made with a model of its own (the AI drum split)."""
+    d = server.WORKSPACE / job_id
+    _write_parts(d, part, set(json.loads(ids)), float(peak), n, method)
+
+
 def _split(payload, post, stop):
     d, part = Path(payload["dir"]), payload["part"]
     st = {"progress": 0.02, "stage": "Splitting " + part, "warnings": []}
@@ -435,29 +468,7 @@ def _split(payload, post, stop):
                 peak = max(peak, separation._peak(v))
                 _lend(js.partAppend, sid, v)
                 made.add(sid)
-        fmt = audiofmt.job_format(d)
-        gain = np.float32(0.98 / peak if peak > 0.98 else 1.0)
-        rows = []
-        for sid, label in separation.ALL_SUBS:
-            if sid not in made:
-                continue
-            y = np.empty((2, n), np.float32)
-            for c in range(2):
-                js.partRead(sid, c).assign_to(y[c])
-            y = audiofmt.shape_for(y, fmt)
-            if gain != 1.0:
-                y = y * gain
-            _lend(js.writePart, sid, y, y.shape[0], fmt["bits"])
-            db = 20 * np.log10(float(np.sqrt(np.mean(np.square(y, dtype=np.float64)) + 1e-20)) + 1e-12)
-            rows.append({"id": sid, "label": label, "parent": part, "file": f"{part}/{sid}.wav", "color": analysis.STEM_COLORS[part],
-                         "peaks": analysis.waveform_peaks(y, 600), "rms_db": round(db, 1)})
-            del y
-        (d / "stems" / part).mkdir(parents=True, exist_ok=True)
-        write_json(d / "stems" / part / "meta.json", {"method": method})
-        info = read_json(d / "stems.json")
-        info["sub_stems"] = [x for x in info.get("sub_stems", []) if x.get("parent") != part] + rows
-        info["vocal_split_method" if part == "vocals" else "sub_method"] = method
-        write_json(d / "stems.json", info)
+        _write_parts(d, part, made, peak, n, method)
         st.update(status="done", progress=1.0, stage="Done", method=method)
     except Exception as e:
         import traceback

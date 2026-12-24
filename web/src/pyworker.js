@@ -101,10 +101,10 @@ self.writeMp3 = (path, data, channels) => {      // data: the channels one after
 /* "Split drums" / "Split vocals": the parts collect here (float, two files each), then become WAVs */
 const PARTS = { drums: ['kick', 'snare', 'hats'], vocals: ['lead', 'backing'] };
 let parts = null;                             // sid -> { raw: [left, right], wav }
-async function prepareParts(m, part) {
+async function prepareParts(m, ids) {
   const dir = await self.openStore(m.session, m.job, 700e6), stamp = Date.now().toString(36);
   parts = {};
-  for (const sid of PARTS[part] || []) {
+  for (const sid of ids) {
     parts[sid] = { raw: [await self.scratchFile(dir, `${sid}.l`), await self.scratchFile(dir, `${sid}.r`)], wav: await self.scratchFile(dir, `${sid}_${stamp}.wav`), made: false };
   }
 }
@@ -207,7 +207,7 @@ const ops = {
     if (/fmt=mp3|\.mp3(\?|$)/.test(m.url) || /"fmt":"mp3"/.test(m.body || '')) await self.loadMp3(base);
     const added = {};
     const split = m.method === 'POST' && m.url.match(/\/split\/(drums|vocals)(\?|$)/);
-    if (split) await prepareParts(m, split[1]);
+    if (split) await prepareParts(m, PARTS[split[1]]);
     let r;
     try {
       r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || ''));
@@ -252,6 +252,19 @@ const ops = {
       buf.release(); proxy.destroy();
     }
     res.destroy();
+  },
+  async parts(m) {                            // parts the page made itself (the AI drum split): WAVs and rows for them
+    have = {}; loaded = new Set();
+    await prepareParts(m, m.ids);
+    const added = {};
+    try {
+      const reader = new FileReaderSync();
+      for (const sid of m.ids) {
+        for (let c = 0; c < 2; c++) parts[sid].raw[c].append(new Uint8Array(reader.readAsArrayBuffer(m.blobs[sid][c])));
+      }
+      bridge.finish_parts(m.job, m.part, m.method, JSON.stringify(m.ids), m.length, m.peak);
+    } finally { await takeParts(added); }
+    return { added };
   },
   async run(m) {                              // the separation's results go into Python, then the desktop job runs
     held = m.sources || null;

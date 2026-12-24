@@ -35,6 +35,9 @@ WORDING = [
     ("'Split into Lead and Backing vocals. Uses the karaoke AI model when available (first use downloads ~913 MB from GitHub), otherwise an approximate centre / sides split.'",
      "'Split into Lead and Backing vocals: an approximate centre / sides split.'"),
     ("(the AI karaoke model could not be loaded)", "(the browser version has no AI karaoke model)"),
+    ("'DrumSep: kick, snare, toms, hats, cymbals. Downloads about 438 MB the first time and can take many minutes.'",
+     "'DrumSep: kick, snare, toms, cymbals (with the hi-hat). Downloads about 170 MB the first time; you see how long it will take before it starts.'"),
+    ("(kick, snare, toms, hats, ride + crash as cymbals)", "(kick, snare, toms, and cymbals including the hi-hat)"),
 ]
 
 
@@ -57,6 +60,21 @@ def fetch(cache: Path, name: str, info: dict) -> Path:
             sys.exit(f"checksum mismatch: {name}")
         tmp.replace(p)
     return p
+
+
+PART = 90 * 1000 * 1000       # GitHub refuses files over 100 MB: large models are served in pieces
+
+
+def pieces(model: Path) -> dict:
+    """model -> model.0, model.1, ... and what the page needs to fetch and check them."""
+    data = model.read_bytes()
+    parts = []
+    for i, at in enumerate(range(0, len(data), PART)):
+        p = model.with_name(f"{model.name}.{i}")
+        p.write_bytes(data[at:at + PART])
+        parts.append({"file": p.relative_to(DIST).as_posix(), "size": p.stat().st_size, "sha256": sha256(p)})
+    model.unlink()
+    return {"size": len(data), "parts": parts}
 
 
 def main() -> None:
@@ -99,6 +117,18 @@ def main() -> None:
         subprocess.run([sys.executable, str(WEB / "export_onnx.py"), str(fetch(cache, ck, lock[ck])), str(onnx)], check=True)
     model = DIST / "model/scnet.bin"
     subprocess.run([sys.executable, str(WEB / "split_onnx.py"), str(onnx), str(model)], check=True)
+    ck = "SCNet-large_starrytong_fixed.ckpt"                                  # High quality: fetched only when chosen
+    large = cache / "scnet_large.built.onnx"
+    if not large.exists():
+        subprocess.run([sys.executable, str(WEB / "export_onnx.py"), str(fetch(cache, ck, lock[ck])), str(large), "large"], check=True)
+    subprocess.run([sys.executable, str(WEB / "split_onnx.py"), str(large), str(DIST / "model/scnet_large.bin")], check=True)
+    high = pieces(DIST / "model/scnet_large.bin")
+    ck = "model_drumsep.th"                                                    # AI drum split: fetched only when chosen
+    drums = cache / "drumsep.built.onnx"
+    if not drums.exists():
+        subprocess.run([sys.executable, str(WEB / "export_drumsep.py"), str(fetch(cache, ck, lock[ck])), str(drums)], check=True)
+    shutil.copy(drums, DIST / "model/drumsep.onnx")
+    drumsep = pieces(DIST / "model/drumsep.onnx")
     shutil.copytree(WEB / "kernel", DIST / "kernel", ignore=shutil.ignore_patterns("*.c", "*.sh"))
 
     # our own code
@@ -120,15 +150,16 @@ def main() -> None:
     shutil.copy(ROOT / "THIRD_PARTY_NOTICES.md", DIST)
 
     size = lambda p: p.stat().st_size
-    first = sum(size(f) for f in DIST.rglob("*") if f.is_file())
+    later = {p["file"] for p in high["parts"] + drumsep["parts"]}                                # not part of the first visit
+    first = sum(size(f) for f in DIST.rglob("*") if f.is_file() and f.relative_to(DIST).as_posix() not in later)
     cfg = {"model": {"file": "model/scnet.bin", "size": size(model), "sha256": sha256(model)}, "packages": PYODIDE_PKGS + WHEELS,
-           "firstVisitMB": round(first / 1e6 / 5) * 5}
+           "firstVisitMB": round(first / 1e6 / 5) * 5, "models": {"high": high, "drumsep": drumsep}}
     ver = hashlib.sha256(b"".join(f.read_bytes() for f in sorted(DIST.glob("*.*")) + sorted((DIST / "static").iterdir())
                                   if f.is_file())).hexdigest()[:10]
     html = (ROOT / "app/static/index.html").read_text(encoding="utf-8")
     html = re.sub(r'"/static/([^"]+)"', lambda m: f'"static/{m.group(1)}?v={ver}"', html)
     head = f'<link rel="stylesheet" href="web.css?v={ver}">\n</head>'
-    boot = (f'<script>window.STEMLAB_WEB = {json.dumps(cfg)};</script>\n<script src="library.js?v={ver}"></script>\n<script src="web.js?v={ver}"></script>\n'
+    boot = (f'<script>window.STEMLAB_WEB = {json.dumps(cfg)};</script>\n<script src="library.js?v={ver}"></script>\n<script src="drumsplit.js?v={ver}"></script>\n<script src="web.js?v={ver}"></script>\n'
             f'<script src="static/piano.js?v={ver}"></script>')
     html = html.replace("</head>", head, 1)
     html, n = re.subn(r'<script src="static/piano\.js[^"]*"></script>', lambda m: boot, html)

@@ -73,7 +73,10 @@ itself. Each Python wheel is copied whole, so it carries its own licence files.
 | msgpack | Apache-2.0 | github.com/msgpack/msgpack-python |
 | packaging | Apache-2.0 or BSD-2-Clause | github.com/pypa/packaging |
 | typing_extensions | PSF-2.0 | github.com/python/typing_extensions |
-| SCNet small weights, converted to ONNX (`model/scnet.onnx`) | released in MIT repositories (no separate weights licence) | ZFTurbo/Music-Source-Separation-Training, release `v.1.0.6` |
+| SCNet small weights, converted to ONNX (`model/scnet.bin`) | released in MIT repositories (no separate weights licence) | ZFTurbo/Music-Source-Separation-Training, release `v.1.0.6` |
+| SCNet large weights, converted to ONNX (`model/scnet_large.bin.*`; High quality) | released in MIT repositories (no separate weights licence) | ZFTurbo/Music-Source-Separation-Training, release `v1.0.9` |
+| DrumSep weights (a Hybrid Demucs by inagoy), converted to ONNX (`model/drumsep.onnx.*`; AI drum split) | **no licence statement found** for these weights: ask the author before publishing a site that serves them | ZFTurbo's release `v1.0.5` (`model_drumsep.th`); github.com/inagoy/drumsep |
+| Demucs (the model code the DrumSep export is made with; not served) | MIT, Copyright (c) Meta Platforms | github.com/facebookresearch/demucs |
 
 The LGPL libraries are unmodified builds from the Pyodide release above, whose repository holds their build recipes, and
 can be replaced by swapping the wheel in `vendor/pyodide/`.

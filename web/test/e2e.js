@@ -1,6 +1,6 @@
 /* Drop a file into the built page, wait for the analysis, check the results, try splits and exports.
    usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private] [--no-sw]
-          [--notes=bp: Basic Pitch notes] [--heavy: also every stem transposed] [--no-storage: the page is refused disk storage, as in a private window]
+          [--notes=bp: Basic Pitch notes] [--high: High quality] [--ai-drums: the DrumSep split, cancelled once and then run] [--heavy: also every stem transposed] [--no-storage: the page is refused disk storage, as in a private window]
           [--workers=N] [--threads=N] [--overlap=0|1]        (needs playwright)
    A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
    Exit code 1 when something that should work did not. */
@@ -75,6 +75,16 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
   if (flags.includes('--quick')) await page.selectOption('#engine', 'quick');
   const better = flags.includes('--notes=bp');
   await page.selectOption('#webNotes', better ? 'bp' : 'fast');
+  const high = flags.includes('--high');
+  if (high) {
+    await page.selectOption('#quality', 'high');
+    await page.waitForSelector('#webHigh:not([hidden])');
+    await page.waitForTimeout(500);
+    console.log('before starting:', await page.textContent('#webHigh'));
+    await page.screenshot({ path: path.join(out, 'high.png') });
+  }
+  const modelRequests = [];
+  page.on('request', (r) => { if (/scnet_large/.test(r.url())) modelRequests.push(r.url()); });
   const t0 = Date.now();
   await page.click('#startBtn');
   let job, last = '';
@@ -111,8 +121,11 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     result.stem_rows = await page.locator('#stems > *').count();
     result.transcribers = [...new Set(((job.report || {}).stems || []).map((s) => s.transcriber).filter(Boolean))];
     result.warnings = job.warnings;
-    if (better && result.transcribers.join() !== 'basic-pitch' && !result.transcribers.includes('basic-pitch')) problems.push('Basic Pitch was not used: ' + result.transcribers + ' ' + job.warnings);
-    if (!better && result.transcribers.join() !== 'cqt') problems.push('standard notes expected: ' + result.transcribers);
+    if (high) { result.high_model_files = modelRequests.length; if (!modelRequests.length) problems.push('the large model was not fetched'); }
+    else if (modelRequests.length) problems.push('the large model was fetched without being chosen');
+    if (high && !better && !result.transcribers.includes('basic-pitch')) problems.push('High should use Basic Pitch: ' + result.transcribers);
+    if (!high && better && result.transcribers.join() !== 'basic-pitch' && !result.transcribers.includes('basic-pitch')) problems.push('Basic Pitch was not used: ' + result.transcribers + ' ' + job.warnings);
+    if (!better && !high && result.transcribers.join() !== 'cqt') problems.push('standard notes expected: ' + result.transcribers);
     result.note = await page.evaluate(() => (document.getElementById('webStatus') || {}).textContent || '');
     await page.screenshot({ path: path.join(out, 'results.png') });
     await page.screenshot({ path: path.join(out, 'results_full.png'), fullPage: true });
@@ -159,6 +172,23 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
       phase('splits');
       result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?stems=drums,kick,snare,hats,lead,backing`)));
       phase('export_parts');
+      if (flags.includes('--ai-drums')) {
+        const yes = async () => { await page.click('#aiDrumsBtn'); await page.waitForSelector('#cfYes', { state: 'visible' }); const text = await page.textContent('#cfText'); await page.click('#cfYes'); return text; };
+        result.drum_question = await yes();
+        await page.waitForSelector('text=/drum model|Splitting the drums/', { timeout: 60000 });
+        await page.getByRole('button', { name: 'Cancel', exact: true }).filter({ visible: true }).first().click();
+        await page.waitForSelector('text=Split cancelled', { timeout: 30000 });
+        const from = Date.now();
+        await yes();
+        await page.waitForSelector('text=/by the DrumSep AI model/', { timeout: +(process.env.E2E_DRUM_S || 900) * 1000 }).catch(() => problems.push('the AI drum parts did not appear'));
+        result.ai_drums_s = (Date.now() - from) / 1000;
+        result.ai_drum_parts = await page.evaluate(() => ({ method: S.info.sub_method, ids: (S.info.sub_stems || []).map((x) => x.id), levels: (S.info.sub_stems || []).map((x) => x.id + ' ' + x.rms_db) }));
+        if (result.ai_drum_parts.method !== 'model' || !['kick', 'snare', 'toms', 'cymbals'].every((x) => result.ai_drum_parts.ids.includes(x))) problems.push('AI drum split: ' + JSON.stringify(result.ai_drum_parts));
+        console.log('AI drum split', result.ai_drums_s.toFixed(0), 's');
+        await page.screenshot({ path: path.join(out, 'ai_drums.png'), fullPage: true });
+        phase('ai_drums');
+        result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?stems=kick,snare,toms,cymbals`)));
+      }
     }
     /* saved songs: still there after a reload, the oldest goes at the storage limit, delete removes for good */
     if (flags.includes('--no-storage')) {
