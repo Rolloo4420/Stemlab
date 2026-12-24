@@ -545,11 +545,33 @@
 
   /* ---------------- the AI drum split (drumsplit.js, drumworker.js) */
   let drumBusy = null;                                    // the job being split
+  /* The network needs about 1.7 GB. For that long the page lets go of its decoded playback audio (1.3 GB for a 5 minute
+     song; it is decoded again from the stems afterwards) and the Python worker is stopped. */
+  function unloadAudio(j) {
+    if (typeof S !== 'object' || S.jobId !== j.pub.id || S.loadingStems) return [];
+    if (S.playing) S.offset = pos();
+    S.playing = false; stopSources(); setPlayLabel(false);
+    const ids = Object.keys(S.buffers).filter((id) => id !== 'original');
+    for (const id of ids) delete S.buffers[id];
+    S.sources = {};
+    $('playBtn').disabled = true; $('loadText').textContent = 'Playback is paused while the drums are split';
+    return ids;
+  }
+  async function reloadAudio(j, ids) {
+    if (!ids.length) return;
+    for (const id of ids) {
+      if (S.jobId !== j.pub.id) return;
+      try { S.buffers[id] = await decodeStem(j.pub.id, { id }); } catch (e) { console.error(e); }
+    }
+    if (S.jobId !== j.pub.id) return;
+    $('playBtn').disabled = false; $('loadText').textContent = '';
+    applyGains(); drawAllWaves();
+  }
   /* seconds per second of audio: measured on the last split, before that a guess (one 10 s chunk per 7.5 s of song) */
   const drumSpeed = () => +(localStorage.getItem('stemlab.web.drum') || (!self.crossOriginIsolated ? 4 : cores() >= 8 ? 0.8 : cores() >= 4 ? 1.3 : 2.5));
   async function startDrums(j) {
     const minutes = Math.max(1, Math.round((j.pub.duration * drumSpeed() + 10) / 60));
-    const text = `Kick, snare, toms and cymbals (with the hi-hat) by the DrumSep model. It downloads ${Math.round(CFG.models.drumsep.size / 1e6)} MB the first time, needs about 1.5 GB of memory, and takes about ${minutes} minute${minutes > 1 ? 's' : ''} for this song on this computer${localStorage.getItem('stemlab.web.drum') ? '' : ' (a first guess)'}.`;
+    const text = `Kick, snare, toms and cymbals (with the hi-hat) by the DrumSep model. It downloads ${Math.round(CFG.models.drumsep.size / 1e6)} MB the first time, needs about 1.7 GB of memory (playback pauses meanwhile), and takes about ${minutes} minute${minutes > 1 ? 's' : ''} for this song on this computer${localStorage.getItem('stemlab.web.drum') ? '' : ' (a first guess)'}.`;
     const ok = typeof confirmDialog === 'function' ? await confirmDialog('Split the drums with AI?', text, 'Split') : window.confirm(text);
     if (!ok) return reply(200, { status: 'cancelled' });
     if (drumBusy || active) return reply(409, { detail: 'Please wait until the current work has finished.' });
@@ -559,6 +581,8 @@
     j.stopDrums = () => { stopped = true; if (run) run.stop(); };
     (async () => {
       const t0 = performance.now();
+      const unloaded = unloadAudio(j), PARTS = ['kick', 'snare', 'hats', 'toms', 'cymbals'];
+      if (pyw && !active) killPython(new Error('restart'));
       try {
         const bytes = await fetchModel(CFG.models.drumsep, (t) => { st.stage = 'Drum model: ' + t; });
         if (stopped) throw new Error('cancelled');
@@ -569,6 +593,7 @@
           st.stage = 'Splitting the drums (AI)' + (left ? `, about ${clock(left)} left` : '');
         });
         const res = await run.done;
+        if (!pyw) startPython();
         st.progress = 0.96; st.stage = 'Writing the drum parts';
         await hydrate(j);
         const r = await call({ op: 'parts', job: j.pub.id, session: SESSION, part: 'drums', method: 'model', ids: res.ids, blobs: res.blobs, length: res.length, peak: res.peak });
@@ -577,8 +602,11 @@
         for (const [sid, blob] of Object.entries(r.added)) j.stems.set(sid, blob);
         await refresh(j);
         localStorage.setItem('stemlab.web.drum', ((performance.now() - t0) / 1000 / j.pub.duration).toFixed(3));
+        await reloadAudio(j, unloaded.filter((id) => !PARTS.includes(id)));     // the parts are loaded by the app itself
         Object.assign(st, { status: 'done', progress: 1, stage: 'Done', method: 'model' });
       } catch (e) {
+        if (!pyw) startPython();
+        await reloadAudio(j, unloaded);
         if (stopped) Object.assign(st, { status: 'cancelled', stage: 'Cancelled' });
         else { console.error(e); Object.assign(st, { status: 'error', stage: 'Failed', error: friendly(e.message) }); }
       } finally { drumBusy = null; j.stopDrums = null; pump(); }

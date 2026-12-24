@@ -104,7 +104,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     if (['done', 'error', 'cancelled'].includes(job.status) || (job.status === 'none' && job.error)) break;
   }
   const phases = {};
-  const phase = (name) => { phases[name] = mem.phase; mem.phase = 0; };      // peak of all browser processes since the last call
+  const phase = (name) => { phases[name] = mem.phase; console.log('peak', name, mem.phase, 'MB'); mem.phase = 0; };      // peak of all browser processes since the last call
   phase('analysis');
   const result = { browser: which, version, ...env, phases_MB: phases, peak_MB_analysis: { ...mem }, wall_s: (Date.now() - t0) / 1000, times: await page.evaluate(() => window.STEMLAB_TIMES || null), job };
   if (job.status === 'done') {
@@ -200,6 +200,8 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
         result.ai_drum_parts = await page.evaluate(() => ({ method: S.info.sub_method, ids: (S.info.sub_stems || []).map((x) => x.id), levels: (S.info.sub_stems || []).map((x) => x.id + ' ' + x.rms_db) }));
         if (result.ai_drum_parts.method !== 'model' || !['kick', 'snare', 'toms', 'cymbals'].every((x) => result.ai_drum_parts.ids.includes(x))) problems.push('AI drum split: ' + JSON.stringify(result.ai_drum_parts));
         console.log('AI drum split', result.ai_drums_s.toFixed(0), 's');
+        const audio = await page.evaluate(() => ({ missing: Object.keys(S.gains).filter((id) => !S.buffers[id]), play: !document.getElementById('playBtn').disabled }));
+        if (audio.missing.length || !audio.play) problems.push('playback not restored after the AI drum split: ' + JSON.stringify(audio));
         await page.screenshot({ path: path.join(out, 'ai_drums.png'), fullPage: true });
         phase('ai_drums');
         result.downloads.push(await save(clickHref(`/api/jobs/${job.id}/export?stems=kick,snare,toms,cymbals`)));
@@ -223,6 +225,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
         saved.download = await save(() => page.evaluate((id) => { const a = document.createElement('a'); a.href = `/api/jobs/${id}/export?stems=drums,kick,bass`; a.download = ''; document.body.append(a); a.click(); a.remove(); }, job.id));
         await page.screenshot({ path: path.join(out, 'saved.png') });
         if (saved.rows !== 8 || !saved.sub_stems.includes('kick') || !/ 6 files| 7 files|[0-9] files/.test(saved.download)) problems.push('saved song incomplete: ' + JSON.stringify(saved));
+        phase('saved_reopen');
         await page.evaluate(() => localStorage.setItem('stemlab.web.limit', '0.000001'));     // only the newest fits
         await page.setInputFiles('#fileInput', song);
         await page.selectOption('#engine', 'quick');
@@ -234,7 +237,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
         saved.after_delete = await reload();
         if (saved.after_delete.length) problems.push('deleted song still listed: ' + JSON.stringify(saved.after_delete));
       }
-      phase('saved_songs');
+      phase('second_song');
     }
   } else await page.screenshot({ path: path.join(out, 'failed.png') });
   clearInterval(sampler); result.peak_MB_session = mem;
