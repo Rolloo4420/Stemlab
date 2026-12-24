@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405   # v6.2.0
@@ -23,9 +23,13 @@ jobs:
       - name: Build the site
         run: |
           pip install -q torch==2.16.0 numpy==2.5.5 scipy==1.18.1 onnx==1.24.0
+          # only the network definition of Demucs is used (to export the DrumSep weights), so not its dependencies
+          pip install -q einops==0.8.2 julius==0.2.8 tqdm
+          pip install -q --no-deps demucs==4.1.0
           python web/build.py
           pip install -q librosa==1.1.0
           python web/test/fastlib_check.py
+          python web/test/pitch_check.py
           mkdir site-test
           node web/test/synth.js 20 site-test/synth20.wav
           node web/test/synth.js 300 site-test/synth300.wav
@@ -41,7 +45,7 @@ jobs:
   browsers:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +66,15 @@ jobs:
           nproc; lscpu | grep -E 'Model name|Thread'; free -g
       - name: 20 s song
         run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=${{ matrix.browser }}
+      - name: Basic Pitch notes
+        if: ${{ !cancelled() }}
+        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/bp" --browser=${{ matrix.browser }} --quick --no-extras --notes=bp
+      - name: High quality (168 MB model)
+        if: ${{ !cancelled() && matrix.browser != 'webkit' }}
+        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/high" --browser=${{ matrix.browser }} --high --no-extras
+      - name: AI drum split (168 MB model)
+        if: ${{ !cancelled() && matrix.browser != 'webkit' }}
+        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/drums" --browser=${{ matrix.browser }} --quick --ai-drums
       - name: 5 min song
         if: ${{ !cancelled() && matrix.browser != 'webkit' }}
         run: node web/test/e2e.js site-test/synth300.wav "$RUNNER_TEMP/out300" --browser=${{ matrix.browser }} --no-extras
@@ -78,4 +91,6 @@ jobs:
         shell: bash
         run: |
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=msedge
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules"
+          node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=msedge
+          node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/bp" --browser=msedge --quick --no-extras --notes=bp
