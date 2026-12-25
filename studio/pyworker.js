@@ -95,9 +95,9 @@ async function finishZip(loose) {                // loose: the entries themselve
   const entries = zip.entries.map((e) => ({ name: e.name, blob: e.blob || refs[e.ref] }));
   return loose ? entries : self.makeZip(entries);
 }
-self.writeMp3 = (path, data, channels) => {      // data: the channels one after another
+self.writeMp3 = (path, data, channels, kbps) => {      // data: the channels one after another
   const n = data.length / channels;
-  py.FS.writeFile(path, self.encodeMp3([...Array(channels).keys()].map((c) => data.subarray(c * n, (c + 1) * n))), { canOwn: true });
+  py.FS.writeFile(path, self.encodeMp3([...Array(channels).keys()].map((c) => data.subarray(c * n, (c + 1) * n)), kbps), { canOwn: true });
 };
 /* "Split drums" / "Split vocals": the parts collect here (float, two files each), then become WAVs */
 const PARTS = { drums: ['kick', 'snare', 'hats'], vocals: ['lead', 'backing'] };
@@ -207,13 +207,13 @@ const ops = {
       const query = (new URLSearchParams(m.url.split('?')[1] || '').get('stems') || '').split(',').filter(Boolean);
       await prepareZip(m, query.length || (m.body && (JSON.parse(m.body).stems || []).length) || STEMS.length);
     }
-    if (/fmt=mp3|\.mp3(\?|$)/.test(m.url) || /"fmt":"mp3"/.test(m.body || '')) await self.loadMp3(base);
+    if (/fmt=mp3|\.mp3(\?|$)|\/download$/.test(m.url) || /"fmt":"mp3"/.test(m.body || '')) await self.loadMp3(base);
     const added = {};
     const split = m.method === 'POST' && m.url.match(/\/split\/(drums|vocals)(\?|$)/);
     if (split) await prepareParts(m, PARTS[split[1]]);
     let r;
     try {
-      r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || ''));
+      r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || '', m.upload ? m.upload.size : 0, JSON.stringify((m.upload && m.upload.alac) || null)));
       if (r.zip) r.blob = await finishZip();
       if (r.folder) r.entries = await finishZip(true);
       if (r.file) { r.data = py.FS.readFile(r.file); bridge.cleanup(r.file); }

@@ -375,10 +375,22 @@
     for (let k = 0; k < c; k++) for (let i = 0; i < n; i++) data[i * c + k] = chans[k][i];
     return out;
   }
+  /* Apple Lossless in an .m4a: the browser decodes it like a lossy file, but it is not one. Its depth and sample rate are in
+     the decoder settings: a box "alac" (36 bytes: version 0, then the settings) inside the sample entry "alac". */
+  async function alac(file) {
+    if (!/\.m4a$/i.test(file.name)) return null;
+    const b = new Uint8Array(await file.arrayBuffer()), v = new DataView(b.buffer);
+    for (let at = 4; at + 32 <= b.length; at++) {
+      if (b[at] !== 0x61 || v.getUint32(at) !== 0x616c6163 || v.getUint32(at - 4) !== 36 || v.getUint32(at + 4)) continue;
+      const bits = b[at + 13], rate = v.getUint32(at + 28);
+      if ([16, 20, 24, 32].includes(bits) && rate >= 8000 && rate <= 384000) return { bits: bits > 16 ? 24 : 16, rate };
+    }
+    return null;
+  }
   async function addJob(file, fields, jobId) {        // fields.notes: 'bp' = Basic Pitch
     const lossy = LOSSY.test(file.name);
     const data = lossy ? await decode(file) : await file.arrayBuffer();
-    const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy }, jobId }, [data]);
+    const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy, size: file.size, alac: await alac(file) }, jobId }, [data]);
     if (r.status >= 400) throw new Error(JSON.parse(r.text).detail);
     const pub = JSON.parse(r.text).jobs[0];
     pub.has_original = true;
@@ -664,6 +676,9 @@
     if (rest === '/original.wav') return blobReply(j.lossy ? new Blob([await decode(j.file)], { type: 'audio/wav' }) : j.file, j.file.name);
     let s = rest.match(/^\/stems\/(\w+)\.wav$/);
     if (s && j.stems.has(s[1])) return blobReply(j.stems.get(s[1]), `${j.pub.name}_${s[1]}.wav`);
+    s = rest.match(/^\/stems\/(\w+)\/download$/);
+    const own = ((j.pub.stems_info || {}).audio_format) || {};                  // a WAV at 44.1 kHz is the stored file itself
+    if (s && j.stems.has(s[1]) && (own.container || 'wav') === 'wav' && (own.rate || SR) === SR) return blobReply(j.stems.get(s[1]), `${j.pub.name}_${s[1]}.wav`);
     if (!rest && method === 'GET') return reply(200, j.pub);          // the page's copy is kept up to date
     if (!rest && method === 'DELETE') {
       if (running || drumBusy === j) return reply(409, { detail: 'Job is running' });
