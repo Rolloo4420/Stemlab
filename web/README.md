@@ -28,7 +28,7 @@ worker to get several CPU cores.
 ## Test
     node web/test/synth.js 300 song.wav
     node web/test/e2e.js song.wav outdir        # needs playwright; --browser=firefox|webkit|msedge, --private, --no-sw
-    # more of e2e.js: --quick --no-extras --notes=bp --high --ai-drums --heavy --no-storage
+    # more of e2e.js: --like-source (a WAV, FLAC or MP3 upload) --quick --no-extras --notes=bp --high --ai-drums --heavy --no-storage
     python web/test/pitch_check.py              # the browser's transposing against app/pitch.py
     node web/test/edge.js DIR_WITH_TEST_FILES
 
@@ -46,7 +46,10 @@ remaining chunks (1.1 s to 0.25 s) and says how long it will take. `?limit=SECON
 - Finished songs are kept in the browser's private storage (`src/library.js`) and listed under Recent jobs. Default limit
   3 GB (`localStorage` `stemlab.web.limit`, in GB): the oldest go first and the page says so. Private windows cannot save.
   Browsers may clear this storage (clearing site data, a full disk), so it is not a backup.
-- WAV, FLAC and MP3 (LAME 256 kbit/s, `src/mp3.js`). The page holds one stem in Python at a time and builds the ZIP from
+- Exports are like the source: a WAV or AIFF upload comes back as WAV, FLAC as FLAC, both at the upload's own sample
+  rate, depth and length (8-bit: 16-bit), a lossy upload as MP3 at no more than its average bitrate. Separation and
+  playback are at 44.1 kHz (nothing above 22 kHz in a 96 kHz export); the rate is converted at export.
+- WAV, FLAC and MP3 stay selectable (LAME, `src/mp3.js`). The page holds one stem in Python at a time and builds the ZIP from
   Blobs (`src/zip.js`). Transposing runs in `src/vocoder.js`.
 - "Export to folder" shows where the browser has the File System Access API (Chrome, Edge).
 

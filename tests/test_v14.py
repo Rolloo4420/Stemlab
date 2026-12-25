@@ -145,7 +145,9 @@ def test_export(tmp):
         check(np.array_equal(sf.read(str(f), dtype="int16")[0], orig[SR // 2:]), "start offset trims without re-quantising")
         f = server._export_stem_file(d, "bass", "wav", 0, work, -0.5)
         o = sf.read(str(f), dtype="int16")[0]
-        check(not o[:SR // 2].any() and len(o) == len(orig) + SR // 2, "negative offset pads exact silence")
+        bass = sf.read(str(d / "stems" / "02_bass.wav"), dtype="int16")[0]
+        check(not o[:SR // 2].any() and len(o) == len(orig) and np.array_equal(o[SR // 2:], bass[:-(SR // 2)]),
+              "negative offset pads exact silence and cuts as much from the end")
         for n, off in ((3, 0.0), (-2, 0.25)):
             f = server._export_stem_file(d, "bass", "wav", n, work, off)
             i = sf.info(str(f))

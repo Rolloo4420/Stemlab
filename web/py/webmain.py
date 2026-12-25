@@ -266,15 +266,31 @@ sf.info = lambda f, *a, **k: REFS[f[4:]].info if isinstance(f, str) and f.starts
 _stem_file = server._export_stem_file
 
 
+DIRECT = [False]                                     # a single stem download: a real file, not an entry of a zip
+
+
+def _release(path):
+    """A stem measured for the export's common gain leaves Python again: one at a time."""
+    if server.WORKSPACE in path.parents and js.hasStem(path.stem.split("_", 1)[-1]):     # a stem (01_drums) or part (kick)
+        path.unlink(missing_ok=True)
+
+
+server._release = _release
+
+
 def _export_stem_file(d, sid, fmt, n, work, offset_s=0.0):
+    if DIRECT[0]:
+        _stem_on_demand(d, sid)
+        return _stem_file(d, sid, fmt, n, work, offset_s)
     shift = bool(n and sid != "drums" and separation.SUB_PARENT.get(sid) != "drums")
-    if fmt == "wav" and not shift and not offset_s and js.hasStem(sid):          # the stem as it is: no copy at all
+    as_stored = fmt == "wav" and audiofmt.export_rate(audiofmt.job_format(d)) == separation.SR
+    if as_stored and not shift and not offset_s and js.hasStem(sid):             # the stem as it is: no copy at all
         size, sr, frames = js.stemInfo(sid)
         ref = REFS[f"s{len(REFS)}"] = _Ref(f"s{len(REFS)}", size, sr, frames)
         js.refStem(ref.key, sid)
         return ref
-    src = _stem_on_demand(d, sid)
     out = _stem_file(d, sid, fmt, n, work, offset_s)
+    src = _stem_path(d, sid)
     size = out.stat().st_size
     info = _sf_info(str(out)) if fmt != "mp3" else types.SimpleNamespace(samplerate=44100, frames=0)
     ref = REFS[f"f{len(REFS)}"] = _Ref(f"f{len(REFS)}", size, info.samplerate, info.frames)
@@ -288,10 +304,10 @@ server._export_stem_file = _export_stem_file
 ZIPPED = [False]
 
 
-def _encode_mp3(wav_path, mp3_path, bitrate="256k"):
+def _encode_mp3(wav_path, mp3_path, bitrate="256k", tag=True):                   # LAME never adds a tag here
     """media.encode_mp3 without ffmpeg: LAME in WebAssembly, run by the page (src/mp3.js)."""
     y, _ = sf.read(str(wav_path), dtype="float32", always_2d=True)
-    _lend(js.writeMp3, str(mp3_path), y.T, y.shape[1])
+    _lend(js.writeMp3, str(mp3_path), y.T, y.shape[1], int(bitrate.rstrip("k")))
 
 
 media.encode_mp3 = _encode_mp3
@@ -678,10 +694,11 @@ def cleanup(path):
     fastapi.run_background(path)
 
 
-def request(method, url, body, upload_name, lossy, job_id=""):
+def request(method, url, body, upload_name, lossy, job_id="", upload_size=0):
     ZIPPED[0] = False
     REFS.clear()
     u = urllib.parse.urlsplit(url)
+    DIRECT[0] = u.path.endswith("/download")
     query = dict(urllib.parse.parse_qsl(u.query))
     if job_id:                                        # "Retry": the page uploads the file again under the same job id
         forget_one(job_id)
@@ -697,7 +714,10 @@ def request(method, url, body, upload_name, lossy, job_id=""):
             os.unlink("/tmp/upload")
             if lossy:
                 for j in res["jobs"]:
-                    LOSSY.add(server.JOBS[j["id"]]["input"])
+                    job = server.JOBS[j["id"]]
+                    LOSSY.add(job["input"])
+                    job["upload_bytes"] = int(upload_size)    # of the real file: "input" holds the browser's decoded copy
+                    server._save(job)
     except fastapi.HTTPException as e:
         return json.dumps({"status": e.status_code, "text": json.dumps({"detail": e.detail})})
     if u.path.endswith("/export-to-folder") and isinstance(res, dict):

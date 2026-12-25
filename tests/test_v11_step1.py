@@ -277,7 +277,8 @@ def test_export_alignment(tmp):
     yb, _ = sf.read(str(folder / bn), always_2d=True)
     ysb, _ = sf.read(str(d / "stems" / "02_bass.wav"), always_2d=True)
     off = round(g["first_downbeat_s"] * SR)
-    check(abs((len(ys) - len(yd)) - off) <= 1 and abs((len(ysb) - len(yb)) - off) <= 1,
+    cut = max(0, off)                 # padding at the start cuts as much from the end: the file never grows
+    check(abs((len(ys) - len(yd)) - cut) <= 1 and abs((len(ysb) - len(yb)) - cut) <= 1,
           f"all stems trimmed by the same {g['first_downbeat_s']:.4f} s ({len(ys) - len(yd)} / {len(ysb) - len(yb)} samples)")
     if off >= 0:
         k = min(len(ysb) - off, len(yb)); a_, b_ = yb[:k], ysb[off:off + k]

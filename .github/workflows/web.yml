@@ -30,6 +30,11 @@ jobs:
           mkdir site-test
           node web/test/synth.js 20 site-test/synth20.wav
           node web/test/synth.js 300 site-test/synth300.wav
+          # the same song as a 24-bit 48 kHz WAV, FLAC and MP3: exports have to come back like the source
+          command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; }
+          ffmpeg -v error -i site-test/synth20.wav -ar 48000 -c:a pcm_s24le site-test/like48.wav
+          ffmpeg -v error -i site-test/like48.wav -c:a flac -sample_fmt s32 site-test/like48.flac
+          ffmpeg -v error -i site-test/synth20.wav -c:a libmp3lame -b:a 128k site-test/like.mp3
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f   # v6.0.0
         with:
           name: site
@@ -63,6 +68,12 @@ jobs:
           nproc; lscpu | grep -E 'Model name|Thread'; free -g
       - name: 20 s song
         run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=${{ matrix.browser }}
+      - name: Export like the source (24-bit 48 kHz WAV and FLAC, 128k MP3)
+        if: ${{ !cancelled() }}
+        run: |
+          for f in like48.wav like48.flac like.mp3; do
+            node web/test/e2e.js site-test/$f "$RUNNER_TEMP/like_${f//./_}" --browser=${{ matrix.browser }} --quick --no-extras --like-source
+          done
       - name: Basic Pitch notes
         if: ${{ !cancelled() }}
         run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/bp" --browser=${{ matrix.browser }} --quick --no-extras --notes=bp

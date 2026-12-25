@@ -1,5 +1,6 @@
 /* Drop a file into the built page, wait for the analysis, check the results, try splits and exports.
    usage: node web/test/e2e.js song.wav OUTDIR [--browser=chromium|firefox|webkit|msedge] [--quick] [--no-extras] [--private] [--no-sw]
+          [--like-source: the song's own format is preselected and what is downloaded matches its header (WAV, FLAC or MP3 upload)]
           [--notes=bp: Basic Pitch notes] [--high: High quality] [--ai-drums: the DrumSep split, cancelled once and then run] [--heavy: also every stem transposed] [--no-storage: the page is refused disk storage, as in a private window]
           [--workers=N] [--threads=N] [--overlap=0|1]        (needs playwright)
    A normal browser profile is used (disk storage, cache on disk); --private behaves like a private window.
@@ -11,6 +12,29 @@ function mp3Samples(b) {
   if (at < 0 || at > 40) throw new Error('MP3 without its Info frame');
   const frames = b.readUInt32BE(at + 8), delays = at + 120 + 21, delay = (b[delays] << 4) | (b[delays + 1] >> 4), padding = ((b[delays + 1] & 15) << 8) | b[delays + 2];
   return frames * 1152 - delay - padding;
+}
+/* what the header of a WAV, FLAC or MP3 file says: { type, rate, channels, frames, bits | kbps, size } */
+function audioInfo(b) {
+  if (b.toString('latin1', 0, 4) === 'RIFF') {
+    const info = { type: 'wav', size: b.length };
+    for (let at = 12; at + 8 <= b.length;) {
+      const id = b.toString('latin1', at, at + 4), size = b.readUInt32LE(at + 4);
+      if (id === 'fmt ') Object.assign(info, { channels: b.readUInt16LE(at + 10), rate: b.readUInt32LE(at + 12), bits: b.readUInt16LE(at + 22) });
+      if (id === 'data') info.frames = size / (info.channels * info.bits / 8);
+      at += 8 + size + (size & 1);
+    }
+    return info;
+  }
+  if (b.toString('latin1', 0, 4) === 'fLaC') {
+    const o = 8;                                        // STREAMINFO
+    return { type: 'flac', size: b.length, rate: (b[o + 10] << 12) | (b[o + 11] << 4) | (b[o + 12] >> 4), channels: ((b[o + 12] >> 1) & 7) + 1,
+      bits: (((b[o + 12] & 1) << 4) | (b[o + 13] >> 4)) + 1, frames: (b[o + 13] & 15) * 2 ** 32 + b.readUInt32BE(o + 14) };
+  }
+  const at = b.toString('latin1', 0, 3) === 'ID3' ? 10 + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]) : 0;
+  const RATES = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+  const first = Math.floor(144000 * RATES[b[at + 2] >> 4] / 44100) + ((b[at + 2] >> 1) & 1);        // the Info frame
+  return { type: 'mp3', size: b.length, rate: [44100, 48000, 32000][(b[at + 2] >> 2) & 3], channels: b[at + 3] >> 6 === 3 ? 1 : 2,
+    kbps: RATES[b[at + first + 2] >> 4], frames: mp3Samples(b.subarray(at)) };
 }
 /* every entry of a stored zip against its checksum -> [names] or an error */
 function readZip(file) {
@@ -26,6 +50,7 @@ function readZip(file) {
     if (method !== 0) throw new Error('unexpected compression in ' + file);
     if (zlib.crc32 && zlib.crc32(b.subarray(from, from + size)) !== crc) throw new Error(`bad checksum: ${name} in ${file}`);
     names.push(name);
+    (names.files = names.files || {})[name] = b.subarray(from, from + size);
     if (/\.mp3$/.test(name)) names.mp3 = [...(names.mp3 || []), mp3Samples(b.subarray(from, from + size))];
     at += 46 + n + b.readUInt16LE(at + 30) + b.readUInt16LE(at + 32);
   }
@@ -137,6 +162,55 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     const shot = (name, opts) => page.screenshot({ path: path.join(out, name), ...opts }).catch((e) => console.log('no picture', name, e.message.split('\n')[0]));
     await shot('results.png');
     await shot('results_full.png', { fullPage: true });
+    /* exports like the source: WAV / FLAC at the upload's rate, depth and length, MP3 at no more than its bitrate */
+    const likeSource = async () => {
+      const up = audioInfo(fs.readFileSync(song)), report = result.like_source = { upload: up };
+      const fetched = async (act) => {
+        const [d] = await Promise.all([page.waitForEvent('download', { timeout: +(process.env.E2E_EXPORT_S || 45) * 1000 }), act()]);
+        const to = path.join(out, 'like_' + d.suggestedFilename()); await d.saveAs(to);
+        const data = /\.zip$/.test(to) ? readZip(to).files : fs.readFileSync(to);
+        fs.rmSync(to);
+        return { name: d.suggestedFilename(), data };
+      };
+      const verify = (what, data, length) => {
+        const f = audioInfo(data), wrong = [];
+        if (f.type !== up.type) wrong.push('type ' + f.type);
+        if (up.type === 'mp3') {
+          if (f.rate !== 44100 || f.kbps > up.size * 8 / job.duration / 1000 + 0.1) wrong.push(`${f.rate} Hz ${f.kbps} kbps`);
+          if (length === 'whole' && Math.abs(f.frames / 44100 - job.duration) > 0.03) wrong.push('length ' + f.frames);
+        } else {
+          if (f.rate !== up.rate || f.bits !== Math.min(up.bits, 24) || f.channels !== up.channels) wrong.push(`${f.bits}-bit ${f.rate} Hz ${f.channels} ch`);
+          if (length === 'whole' ? f.frames !== up.frames : f.frames > up.frames) wrong.push(f.frames + ' frames');
+        }
+        if (f.size > up.size && up.type !== 'flac') wrong.push(`${f.size} bytes, the upload has ${up.size}`);
+        if (wrong.length) problems.push(`${what}: ${wrong.join(', ')}`);
+        return f;
+      };
+      await page.click('#exportBtn');
+      report.preselected = await page.evaluate(() => document.querySelector('input[name=exFmt]:checked').value);
+      if (report.preselected !== up.type) problems.push('preselected format: ' + report.preselected);
+      await page.waitForTimeout(800);
+      report.labels = await page.evaluate(() => ['exFmtWav', 'exFmtFlac', 'exFmtMp3', 'exRate', 'exSize'].map((i) => document.getElementById(i).textContent));
+      await page.screenshot({ path: path.join(out, 'like_source.png') });
+      const sizes = [];
+      for (const start of [true, false]) {                // "Start on first downbeat", as preselected, then off
+        await page.setChecked('#exStart', start);
+        const zip = await fetched(() => page.click('#exZip'));
+        const files = Object.entries(zip.data).filter(([name]) => name.startsWith('stems/'));
+        if (files.length !== 8 || files.some(([name]) => !name.endsWith('.' + up.type))) problems.push('zip stems: ' + Object.keys(zip.data));
+        const info = files.map(([name, data]) => verify(`zip ${name}${start ? ' (on the downbeat)' : ''}`, data, start ? 'at most' : 'whole'));
+        sizes.push(...info.map((f) => f.size));
+        report[start ? 'zip_on_downbeat' : 'zip'] = info[0];
+      }
+      await page.setChecked('#exStart', true);
+      await page.click('#exClose');
+      report.button = await page.locator('[data-stem="drums"] a.stem-dl').first().textContent();
+      if (report.button !== up.type.toUpperCase()) problems.push('download button says ' + report.button);
+      const one = await fetched(() => page.locator('[data-stem="drums"] a.stem-dl').first().click());
+      report.single = { name: one.name, ...verify('single stem download', one.data, 'whole') };
+      report.largest_stem_vs_upload = +(Math.max(...sizes, one.data.length) / up.size).toFixed(4);
+      console.log('like the source:', JSON.stringify(report));
+    };
     const stems = path.join(out, 'stems'); fs.mkdirSync(stems, { recursive: true });
     const save = async (act, file) => {
       const from = Date.now();
@@ -152,6 +226,7 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
     }
     fs.writeFileSync(path.join(out, 'result.json'), JSON.stringify(result, null, 1));
     phase('play_and_stem_downloads');
+    if (flags.includes('--like-source')) { await likeSource(); phase('like_source'); }
     if (!flags.includes('--no-extras')) {
       result.downloads = [];
       const clickHref = (href) => () => page.evaluate((h) => { const a = document.createElement('a'); a.href = h; a.download = ''; document.body.append(a); a.click(); a.remove(); }, href);

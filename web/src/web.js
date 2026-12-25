@@ -378,7 +378,7 @@
   async function addJob(file, fields, jobId) {        // fields.notes: 'bp' = Basic Pitch
     const lossy = LOSSY.test(file.name);
     const data = lossy ? await decode(file) : await file.arrayBuffer();
-    const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy }, jobId }, [data]);
+    const r = await call({ op: 'request', method: 'POST', url: '/api/jobs', body: JSON.stringify(fields), upload: { name: file.name, data, lossy, size: file.size }, jobId }, [data]);
     if (r.status >= 400) throw new Error(JSON.parse(r.text).detail);
     const pub = JSON.parse(r.text).jobs[0];
     pub.has_original = true;
@@ -664,6 +664,9 @@
     if (rest === '/original.wav') return blobReply(j.lossy ? new Blob([await decode(j.file)], { type: 'audio/wav' }) : j.file, j.file.name);
     let s = rest.match(/^\/stems\/(\w+)\.wav$/);
     if (s && j.stems.has(s[1])) return blobReply(j.stems.get(s[1]), `${j.pub.name}_${s[1]}.wav`);
+    s = rest.match(/^\/stems\/(\w+)\/download$/);
+    const own = ((j.pub.stems_info || {}).audio_format) || {};                  // a WAV at 44.1 kHz is the stored file itself
+    if (s && j.stems.has(s[1]) && (own.container || 'wav') === 'wav' && (own.rate || SR) === SR) return blobReply(j.stems.get(s[1]), `${j.pub.name}_${s[1]}.wav`);
     if (!rest && method === 'GET') return reply(200, j.pub);          // the page's copy is kept up to date
     if (!rest && method === 'DELETE') {
       if (running || drumBusy === j) return reply(409, { detail: 'Job is running' });

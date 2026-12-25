@@ -35,8 +35,8 @@ def decode_with_ffmpeg(path: Path, sr: int = 44100) -> np.ndarray:
     return np.ascontiguousarray(data.T)
 
 
-def encode_mp3(wav_path: Path, mp3_path: Path, bitrate: str = "256k") -> None:
+def encode_mp3(wav_path: Path, mp3_path: Path, bitrate: str = "256k", tag: bool = True) -> None:
     r = subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", str(wav_path), "-vn", "-c:a", "libmp3lame",
-                        "-b:a", bitrate, str(mp3_path)], capture_output=True, text=True)
+                        "-b:a", bitrate, *([] if tag else ["-id3v2_version", "0"]), str(mp3_path)], capture_output=True, text=True)
     if r.returncode != 0 or not mp3_path.exists():
         raise RuntimeError(f"mp3 encoding failed: {r.stderr.strip()[-300:]}")
