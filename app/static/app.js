@@ -1644,8 +1644,8 @@ function updateExportSize() {
   $('exFmtMp3').textContent = `MP3 · ${f.kbps} kbps` + (f.own === 'mp3' ? ', same as your song' : ', smaller, some quality lost');
   $('exRate').textContent = fmt !== 'mp3' && f.rate(fmt) > 44100
     ? `Stems are separated at 44.1 kHz, so this ${f.rate(fmt) / 1000} kHz file has nothing above 22 kHz.` : '';
-  const each = bytes(fmt), under = fmt === 'flac' ? 'at most ' : 'about ';
-  $('exSize').textContent = !n || !dur ? '' : `Each stem ${under}${mb(each)}, ${mb(each * n)} for ${n}` + (f.bytes ? ` · your song: ${mb(f.bytes)}` : '');
+  const each = bytes(fmt);
+  $('exSize').textContent = !n || !dur ? '' : (fmt === 'flac' ? `Each stem under ${mb(each)}, usually far less` : `Each stem about ${mb(each)}, ${mb(each * n)} for ${n}`) + (f.bytes ? ` · your song: ${mb(f.bytes)}` : '');
 }
 function updateExportDest() {
   updateExportSize();

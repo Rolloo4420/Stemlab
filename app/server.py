@@ -905,6 +905,8 @@ def _export_stem_file(d: Path, sid: str, fmt: str, n: int, work: Path, offset_s:
             peak = audiofmt.resampled_peak(y, rate)          # a transposed stem can peak higher than the stored ones
             gain = min(gain, 0.9999 / peak) if peak * gain > 1.0 else gain
         audiofmt.convert(src if y is None else y, out, job_fmt, rate, job_fmt["frames"], gain, int(round(offset_s * rate)))
+        if fmt == "flac":
+            audiofmt.fit_flac(out, job_fmt)
         return out
     if y is not None:
         if offset_s:
@@ -927,6 +929,7 @@ def _export_stem_file(d: Path, sid: str, fmt: str, n: int, work: Path, offset_s:
     if fmt == "flac":
         out = work / f"{sid}.flac"
         audiofmt.copy_audio(wav, out)
+        audiofmt.fit_flac(out, job_fmt)
         return out
     return wav
 

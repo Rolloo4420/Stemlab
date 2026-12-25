@@ -162,7 +162,7 @@ def run_job(payload: dict, post, stop) -> None:
         job["duration"] = y.shape[1] / separation.SR
         head = threading.Thread(target=first_look, args=(y,), daemon=True)
         head.start()
-        fmt = job["audio_format"] = audiofmt.detect(Path(job["input"]), y, job.get("upload_bytes"))
+        fmt = job["audio_format"] = audiofmt.detect(Path(job["input"]), y, job.get("upload_bytes"), job.get("upload_alac"))
         rows_by, mono = {}, {}
 
         def on_stem(sid: str, data, level: float) -> None:

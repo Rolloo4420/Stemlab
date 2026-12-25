@@ -254,7 +254,8 @@ const which = (flags.find((f) => f.startsWith('--browser=')) || '--browser=chrom
           return out.sort();
         });
         console.log('folder export:', result.folder.length, 'files');
-        if (result.folder.filter((f) => /\.wav [0-9]{4,}$/.test(f)).length !== 8 || !result.folder.some((f) => /report\.json/.test(f))) problems.push('export to folder: ' + result.folder.join(', '));
+        const own = await page.evaluate(() => document.querySelector('input[name=exFmt]:checked').value);      // the song's own format
+        if (result.folder.filter((f) => new RegExp(`\\.${own} [0-9]{4,}$`).test(f)).length !== 8 || !result.folder.some((f) => /report\.json/.test(f))) problems.push('export to folder: ' + result.folder.join(', '));
       } else await page.click('#exClose');
       phase('exports');
       result.settings = await page.evaluate(async (id) => (await (await fetch(`/api/jobs/${id}/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tempo_scale: 2, key: 'C major' }) })).json()), job.id).then((s) => ({ bpm: s.tempo.bpm, key: s.key.name }));

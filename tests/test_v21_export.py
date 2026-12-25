@@ -294,6 +294,22 @@ def main():
         print(f"      NOTE steady tones as FLAC: upload {size} bytes, largest stem {max(map(len, out.values())) / size:.3f} x, "
               f"smallest {min(map(len, out.values())) / size:.3f} x")
 
+        print("\n--- 24-bit FLAC never larger than the song; padded 16-bit is seen as 16-bit; Apple Lossless in the browser")
+        rng = np.random.default_rng(5)
+        loud = np.clip(0.25 * rng.standard_normal((SR * 4, 2)), -1, 1)
+        sf.write(str(tmp / "loud.flac"), loud, SR, subtype="PCM_24")
+        full = (tmp / "loud.flac").stat().st_size
+        for cut in (1.0, 0.95, 0.85):
+            sf.write(str(tmp / "loud.flac"), loud, SR, subtype="PCM_24")
+            audiofmt.fit_flac(tmp / "loud.flac", {"container": "flac", "bytes": int(full * cut)})
+            z, now = sf.read(str(tmp / "loud.flac"), always_2d=True)[0], (tmp / "loud.flac").stat().st_size
+            check(now <= full * cut and np.abs(z - loud).max() < 2.0 ** -18, f"limit {cut}: {now / full:.3f} x, error {db(z - loud):.0f} dB")
+        sf.write(str(tmp / "padded.flac"), (loud * 32767).astype(np.int16).astype(np.int32) << 16, SR, subtype="PCM_24")
+        y = loud.T.astype(np.float32)
+        check(audiofmt.detect(tmp / "padded.flac", y)["bits"] == 16 and audiofmt.detect(tmp / "loud.flac", y)["bits"] == 24, "true depth of a 24-bit FLAC")
+        fmt = audiofmt.detect(tmp / "padded.flac", y, 1000, {"bits": 24, "rate": 48000})
+        check((fmt["container"], fmt["bits"], fmt["rate"], fmt["frames"]) == ("flac", 24, 48000, 192000), "Apple Lossless decoded by the browser")
+
         print("\n--- a job from before these fields")
         d, job, _ = jobs["24-bit 96k wav"]
         job = dict(job, audio_format={"bits": 24, "channels": 2})

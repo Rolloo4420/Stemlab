@@ -213,7 +213,7 @@ const ops = {
     if (split) await prepareParts(m, PARTS[split[1]]);
     let r;
     try {
-      r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || '', m.upload ? m.upload.size : 0));
+      r = JSON.parse(bridge.request(m.method, m.url, m.body || '', m.upload ? m.upload.name : '', !!(m.upload && m.upload.lossy), m.jobId || '', m.upload ? m.upload.size : 0, JSON.stringify((m.upload && m.upload.alac) || null)));
       if (r.zip) r.blob = await finishZip();
       if (r.folder) r.entries = await finishZip(true);
       if (r.file) { r.data = py.FS.readFile(r.file); bridge.cleanup(r.file); }

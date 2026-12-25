@@ -82,12 +82,43 @@ def source_info(path: Path) -> tuple:
     return "mp3", i.samplerate, i.frames
 
 
-def detect(path: Path, y: np.ndarray, size: Optional[int] = None) -> dict:
+def _padded16(path: Path) -> bool:
+    """A "24-bit" FLAC whose lowest 8 bits are always zero: 16-bit audio. FLAC stores those zeros for free, so stems with
+    real 24-bit values would be almost twice as large as the song."""
+    try:
+        with sf.SoundFile(str(path)) as f:
+            return f.subtype == "PCM_24" and not any((x & 0xFFFF).any() for x in f.blocks(BLOCK, dtype="int32", always_2d=True))
+    except Exception:
+        return False
+
+
+def fit_flac(path: Path, fmt: dict) -> None:
+    """FLAC packs a stem about as tightly as the song, but a loud stem can come out a few per cent larger. A 24-bit one is
+    then rounded to 22 or 20 bits (still a 24-bit file; the change is below -120 dB). 16-bit stems are left alone: there the
+    sound matters more than those few per cent."""
+    limit = fmt.get("bytes") or 0
+    if fmt.get("container") != "flac" or not limit or sf.info(str(path)).subtype != "PCM_24":
+        return
+    for bits in (22, 20):
+        if path.stat().st_size <= limit:
+            return
+        data, sr = sf.read(str(path), dtype="int32", always_2d=True)
+        step = 1 << (32 - bits)
+        data = (np.minimum(data, 0x7FFFFFFF - step) + (step >> 1)) & -step
+        sf.write(str(path), data, sr, subtype="PCM_24")
+
+
+def detect(path: Path, y: np.ndarray, size: Optional[int] = None, alac: Optional[dict] = None) -> dict:
     """y is the decoded (2, N) audio at 44.1 kHz; a mono file arrives here as two identical channels. `size` is given by
-    the web version for lossy uploads: what `path` holds there is the browser's decoded copy, not the uploaded file."""
+    the web version for lossy uploads: what `path` holds there is the browser's decoded copy, not the uploaded file.
+    `alac` ({"bits", "rate"}) says that such an upload was Apple Lossless after all."""
     path = Path(path)
     fmt = {"bits": source_bits(path), "channels": 1 if np.array_equal(y[0], y[1]) else 2}
     container, rate, frames = ("mp3", SR, None) if size or path.suffix.lower() in LOSSY_EXTS else source_info(path)
+    if container == "flac" and fmt["bits"] == 24 and _padded16(path):
+        fmt["bits"] = 16
+    if alac:
+        container, rate, fmt["bits"] = "flac", alac["rate"], alac["bits"]
     size = int(size or path.stat().st_size)
     fmt.update(container=container, rate=int(rate), bytes=size,
                frames=int(frames) if frames and container != "mp3" else int(round(y.shape[1] * rate / SR)))

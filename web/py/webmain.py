@@ -694,7 +694,7 @@ def cleanup(path):
     fastapi.run_background(path)
 
 
-def request(method, url, body, upload_name, lossy, job_id="", upload_size=0):
+def request(method, url, body, upload_name, lossy, job_id="", upload_size=0, alac="null"):
     ZIPPED[0] = False
     REFS.clear()
     u = urllib.parse.urlsplit(url)
@@ -717,6 +717,8 @@ def request(method, url, body, upload_name, lossy, job_id="", upload_size=0):
                     job = server.JOBS[j["id"]]
                     LOSSY.add(job["input"])
                     job["upload_bytes"] = int(upload_size)    # of the real file: "input" holds the browser's decoded copy
+                    if json.loads(alac):                      # Apple Lossless: {"bits", "rate"} from the page
+                        job["upload_alac"] = json.loads(alac)
                     server._save(job)
     except fastapi.HTTPException as e:
         return json.dumps({"status": e.status_code, "text": json.dumps({"detail": e.detail})})
