@@ -8,17 +8,19 @@ StemLab splits every track into the same **8 stems**: **Drums, Bass, Mid bass, P
 
 Fast mode aims to finish the whole job in **3 minutes or less** for a 5-minute track. That target has not yet been measured on an Apple M1.
 
-## Download
-Download **[StemLab-v1.3-windows.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.3-windows.zip)** or **[StemLab-v1.3-mac.zip](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.3-mac.zip)**, or use the download page: https://rolloo4420.github.io/Stemlab/
+## Use it
+**Open StemLab in your browser, nothing to install: https://rolloo4420.github.io/Stemlab/studio/**
+
+Or install version 1.4: **[Windows](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.4-windows.zip)**, **[Mac](https://github.com/Rolloo4420/Stemlab/raw/main/docs/downloads/StemLab-v1.4-mac.zip)**.
 Guide (PDF): **[docs/StemLab-Guide.pdf](docs/StemLab-Guide.pdf)**
 
-## Requirements
+## Requirements (installed version)
 - Windows 10/11 (x64) or macOS 11 or newer (Apple Silicon or Intel; Apple Silicon on macOS 12+ is best)
 - **Python 3.10–3.14** from [python.org](https://www.python.org/downloads/) (Windows: tick "Add python.exe to PATH"; Mac: after installing, run "Install Certificates.command" from Applications > Python 3.x). **Python 3.12 works everywhere; on a Mac choose it unless you know better** (see the Mac table below).
 - About **3 GB** of free disk space (Python packages + AI models) and an internet connection for the first install
 - A song to try. Fast mode (default) aims for 3 minutes or less for a 5-minute track; High is several times slower. The app shows a time estimate that learns your machine.
 
-## Quick start
+## Quick start (installed version)
 **Windows:** unzip → double-click `setup.bat` (once, several minutes) → double-click `StemLab.bat`. Keep the black window open.
 
 **Mac:** unzip → right-click `setup.command` → **Open** (once) → double-click `StemLab.command`. Keep the Terminal window open.
