@@ -74,6 +74,7 @@ Drop one or **several** audio files (wav, mp3, flac, ogg, m4a, aac, aif/aiff —
 
 Results appear progressively: as soon as separation finishes the stems can be played/downloaded; BPM, key, energy, chords and per-stem notes fill in while analysis continues.
 - **Scale** (top strip): `app/scales.py` scores 12 scales (major, natural/harmonic/melodic minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, major/minor pentatonic, blues) on every tonic from the note *events* of the pitched stems (bass, mid bass, pad, chords, melody, guitar, piano, vocals; bass overtones discounted), plus tonic evidence from bass, chords and the key finder. Reports fit %, runner-ups, deciding notes, safe notes and a confidence label (Confirmed only when the notes that separate it from the runner-up are clearly played). Stored under `scale` in report.json; `POST /api/jobs/{id}/settings {"scale":"D# lydian"|"auto"}` overrides it. In/out-of-key colouring, the scale piano and export file names (`...-D#Lydian`) follow the effective scale.
+- **Key detection**: from the harmonic part of the original mix (so the first reading and the final one are the same): a tuning-corrected, whitened chroma is matched against major / minor templates learned from labelled tracks. On tracks not used for training it names the exact key about 59 % of the time on EDM and 63 % on GTZAN (details in `research/key/`). The percentage is the model's probability for that key, "not sure" marks close calls, and the key menu lists the next most likely keys. A tuning offset of 10 cents or more is shown under the key.
 - **Overview**: BPM (½×/2× chips), key + Camelot, **compatible keys** (Camelot neighbours ±1 and relative), **energy 1–10**, scale piano.
 - **Chords**: beat-synchronous chroma (mix minus drums/vocals/SFX) matched against major / minor / 7 / m7 / maj7 / sus2 / sus4 templates, Viterbi-smoothed. Shows the progression ("Am – F – C – G"), a bar-aligned chord strip, the current chord big during playback, and a **chords MIDI** download.
 - **Notes per stem** with chips and a mini piano: only used keys are coloured (stronger = used more); mini pianos show the used range padded to whole octaves (max 3, pitch-class view 2); **Enlarge** shows the full used range (or all 88 keys). Yellow keys = sounding at the playhead (also when paused).
@@ -145,7 +146,7 @@ The UI motion is adapted from the transitions.dev recipes (using them inside an 
 
 ## Limitations
 - Pad/chords/melody/mid-bass/SFX are DSP splits on top of the AI model: approximate, with some bleed.
-- Note detection is approximate (harmonics can add spurious notes, SFX are mostly noise). Key detection can pick the relative major/minor; both are shown.
+- Note detection is approximate (harmonics can add spurious notes, SFX are mostly noise). Key detection is wrong for a good share of tracks (often the relative or a fifth away): check the menu's other likely keys.
 - Browser playback decodes all stems in memory (about 900 MB for a 5-minute stereo song).
 - Drums have no MIDI. Kick tuning is read from the kick's tonal tail (verified on synthetic F1/G1/A1 kicks); the Quick engine's drums stem has no tail, so it reports "not measurable".
 - Chord detection is approximate (templates on chroma): inversions, extended/altered chords and dense mixes can be misread; chord-change phase relies on the beat grid.

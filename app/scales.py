@@ -217,7 +217,7 @@ def _score_all(info: dict, chords: Optional[dict], bass_hist: Optional[List[floa
             unused = sum(1 for i in pcs if p[i] < NOISE)
             tonic_ev = 0.5 * bass[pc] + 0.3 * p[pc] + 0.2 * _chord_evidence(pc, minorish, chords)
             if key and key.get("tonic") == NOTE_NAMES[pc] and (key.get("mode") == "minor") == minorish:
-                tonic_ev += 0.12 if not key.get("uncertain") else 0.05      # the key finder's own tonic evidence (bass + chords)
+                tonic_ev += 0.12 if not key.get("uncertain") else 0.05      # the key finder's own tonic evidence
             score = inside - 1.5 * outside - 0.025 * unused + sc["prior"] + 0.5 * tonic_ev
             if len(pcs) <= 6 and nused >= 7 and sc["steps"] in ([0, 2, 4, 7, 9], [0, 3, 5, 7, 10], [0, 3, 5, 6, 7, 10]):
                 score -= 0.1
@@ -308,7 +308,19 @@ def detect_scale(stem_events: Dict[str, Iterable], stem_db: Optional[Dict[str, f
     if sum(info["profile"]) <= 0 or sum(1 for x in info["profile"] if x >= NOISE) < 3:
         return None
     ranked = _score_all(info, chords, bass_hist, key)
-    return _describe(info, ranked[0], ranked)
+    best = ranked[0]
+    if key and key.get("tonic") in NOTE_NAMES and best["id"] in ("major", "minor"):
+        # The key finder and the scale can name the same seven notes from different home notes (C major vs A natural
+        # minor). The key finder's tonic is the better measured of the two (research/key/README.md), so when the scale
+        # is the key's relative, the key's reading wins and the scale's own reading stays among the candidates.
+        kid = "minor" if key.get("mode") == "minor" else "major"
+        kpc = NOTE_NAMES.index(key["tonic"])
+        if (best["pc"], best["id"]) != (kpc, kid):
+            match = next((r for r in ranked if (r["pc"], r["id"]) == (kpc, kid) and set(r["pcs"]) == set(best["pcs"])), None)
+            if match is not None:
+                ranked = [match] + [r for r in ranked if r is not match]
+                best = match
+    return _describe(info, best, ranked)
 
 
 def from_user(name: str, auto: Optional[dict]) -> Optional[dict]:
