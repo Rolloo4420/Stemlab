@@ -792,7 +792,7 @@ function renderStems(info) {
   const box = $('stems'); box.textContent = '';
   info.stems.forEach((st) => {
     const quiet = !!(st.quiet || st.empty);
-    const ui = S.ui[st.id] = { mute: false, solo: false, vol: 1, mode: 'pc', piano: null, events: [], lastLive: '', peaks: st.peaks, stemId: st.id, seg: null, kids: null, split: false };
+    const ui = S.ui[st.id] = { mute: false, solo: false, vol: 1, mode: 'pc', piano: null, events: [], lastLive: '', peaks: st.peaks, stemId: st.id, label: st.label, seg: null, kids: null, split: false };
     const row = h('div', { class: 'stem panel', 'data-stem': st.id, style: '--c:var(--stem-' + st.id + ')' });
     const canvas = h('canvas');
     const playhead = h('div', { class: 'playhead' });
@@ -916,7 +916,7 @@ function addSplitControls(st, ui, row, ctrls) {
 }
 function buildKidRow(sb, parent) {
   const pui = S.ui[parent.id];
-  const ui = S.ui[sb.id] = { mute: false, solo: false, vol: 1, events: [], peaks: sb.peaks || null, stemId: sb.id, colorId: parent.id, parent: parent.id, sub: true };
+  const ui = S.ui[sb.id] = { mute: false, solo: false, vol: 1, events: [], peaks: sb.peaks || null, stemId: sb.id, label: sb.label, colorId: parent.id, parent: parent.id, sub: true };
   const canvas = h('canvas'), playhead = h('div', { class: 'playhead' }), region = h('div', { class: 'region' });
   const wave = h('div', { class: 'wave tl small', title: 'Click = seek · drag = set loop region' }, canvas, region, playhead);
   bindTimeline(wave);
@@ -937,7 +937,7 @@ async function loadKids(kids) {
       const buf = await decodeStem(jobId, sb);
       if (jobId !== S.jobId || !S.ui[sb.id]) return;
       S.buffers[sb.id] = buf;
-      const g = S.ctx.createGain(); g.connect(S.ctx.destination); S.gains[sb.id] = g;
+      const g = S.ctx.createGain(); g.connect(S.master); S.gains[sb.id] = g;
     } catch (e) { toast('Could not decode ' + sb.label + ': ' + e.message, 'err'); }
   }));
   drawAllWaves();
@@ -1273,14 +1273,14 @@ function softCurve(k) {
   return c;
 }
 function buildSubMonitor() {
-  // bass/midbass gain -> bandpass(<150Hz) -> soft saturation -> highpass(~200Hz) -> wet gain -> destination
+  // bass/midbass gain -> bandpass(<150Hz) -> soft saturation -> highpass(~200Hz) -> wet gain -> master
   const ctx = S.ctx, bus = ctx.createGain(), lp = ctx.createBiquadFilter(), sh = ctx.createWaveShaper();
   const hp = ctx.createBiquadFilter(), wet = ctx.createGain();
   lp.type = 'lowpass'; lp.frequency.value = 150; lp.Q.value = 0.7;
   sh.curve = softCurve(4); sh.oversample = '4x';
   hp.type = 'highpass'; hp.frequency.value = 200; hp.Q.value = 0.7;
   wet.gain.value = 0;
-  bus.connect(lp); lp.connect(sh); sh.connect(hp); hp.connect(wet); wet.connect(ctx.destination);
+  bus.connect(lp); lp.connect(sh); sh.connect(hp); hp.connect(wet); wet.connect(S.master);
   for (const id in S.subTaps) S.subTaps[id].connect(bus);
   S.subMon = { wet };
   applySubMonitor();
@@ -1298,11 +1298,15 @@ function initCtx() {
   if (S.ctx) { try { S.ctx.close(); } catch (e) { /* ignore */ } }
   S.ctx = new (window.AudioContext || window.webkitAudioContext)();
   S.gains = {}; S.sources = {}; S.buffers = {}; S.subTaps = {}; S.subMon = null;
+  S.master = S.ctx.createGain(); S.master.connect(S.ctx.destination);                 // everything audible but the metronome
+  S.analyser = S.ctx.createAnalyser();
+  S.analyser.fftSize = 8192; S.analyser.smoothingTimeConstant = 0.75; S.analyser.minDecibels = -90; S.analyser.maxDecibels = -10;
+  S.master.connect(S.analyser);
   S.metro.gain = S.ctx.createGain(); S.metro.gain.gain.value = +$('metroVol').value; S.metro.gain.connect(S.ctx.destination);
 }
 function attachOriginal() {
   if (!S.origBuf || !S.ctx || S.ctx.state === 'closed') return;
-  const g = S.ctx.createGain(); g.connect(S.ctx.destination);
+  const g = S.ctx.createGain(); g.connect(S.master);
   S.gains.original = g; S.buffers.original = S.origBuf;
   if (!S.ui.original) S.ui.original = { isOrig: true, stemId: 'original', mute: false, solo: false, vol: 1, events: [], canvas: document.querySelector('#origRow canvas:not(#rulerCanvas)') };
   applyGains(); requestAnimationFrame(drawAllWaves);
@@ -1331,7 +1335,7 @@ async function loadAudio(info) {
       if (jobId !== S.jobId) return;
       S.buffers[st.id] = buf;
       const g = S.ctx.createGain(); S.gains[st.id] = g;
-      g.connect(S.ctx.destination);
+      g.connect(S.master);
       if (SUB_STEMS.includes(st.id)) S.subTaps[st.id] = g;
     } catch (e) { $('loadText').textContent = 'Could not decode ' + st.label + ': ' + e.message; toast('Could not decode ' + st.label + ': ' + e.message, 'err'); }
     n++; if (jobId === S.jobId && S.loadingStems) $('loadText').textContent = `Loading audio ${n}/${todo.length}…`;
@@ -1363,9 +1367,10 @@ function renderOrigRow() {
   const ruler = h('div', { class: 'ruler tl', title: 'Bar numbers · click = seek · drag = set loop region' }, h('canvas', { id: 'rulerCanvas' }));
   bindTimeline(ruler);
   const abBtn = h('button', { class: 'btn sm', type: 'button', id: 'abBtn', text: 'Hear original', title: 'Switch between the original track and the stems mix (A)', onclick: () => S.abSeg.set(S.ab === 'orig' ? 'stems' : 'orig', true) });
+  const spectrum = buildSpectrum();
   const head = h('div', { class: 'stem-head' }, h('div', { class: 'stem-name', 'data-tip': 'The track you uploaded, unprocessed. Use it to compare the stems mix against the source.' },
-    h('span', { class: 'dot' }), h('span', { class: 'nm', text: 'Original mix' })), h('span', { class: 'spacer' }), h('span', { class: 'sub', id: 'abNow' }), abBtn);
-  box.append(h('div', { class: 'stem panel orig', 'data-stem': 'original', style: '--c:var(--stem-original)' }, head, ruler, wave));
+    h('span', { class: 'dot' }), h('span', { class: 'nm', text: 'Original mix' })), h('span', { class: 'spacer' }), h('span', { class: 'sub', id: 'abNow' }), spectrum.btn, abBtn);
+  box.append(h('div', { class: 'stem panel orig', 'data-stem': 'original', style: '--c:var(--stem-original)' }, head, ruler, wave, spectrum.strip));
   S.ui.original = { isOrig: true, stemId: 'original', mute: false, solo: false, vol: 1, events: [], canvas };
   syncAB();
   requestAnimationFrame(drawAllWaves);
@@ -1379,6 +1384,7 @@ function syncAB() {
   const now = $('abNow'); if (now) now.textContent = hasStems ? (orig ? 'playing: original' : 'playing: stems mix') : 'stems are still being made — playing the original';
   const b = $('abBtn'); if (b) b.textContent = orig && hasStems ? 'Hear stems mix' : 'Hear original';
   $('abSeg').toggleAttribute('data-off', !hasStems);
+  updateSpectrumLabel();
 }
 async function startOriginal(j) {
   if (S.origFor === j.id) return;
@@ -1563,6 +1569,109 @@ $('metroBtn').addEventListener('click', () => {
 });
 $('metroVol').addEventListener('input', (e) => { if (S.metro.gain) S.metro.gain.gain.value = +e.target.value; });
 
+/* ---------------------------------------------------------------- spectrum analyser (Original mix row)
+   A side tap on the master bus, so it shows what is heard: solo / mute / volume / A-B are already in the signal.
+   The metronome bypasses the bus. */
+const SPEC = { bands: 120, fmin: 20, fmax: 20000, floor: -90, ceil: -10, fall: 60, peakFall: 12 };   // dB, dB per second
+S.spec = {
+  on: (() => { try { return localStorage.getItem('stemlab.spectrum') !== '0'; } catch (e) { return true; } })(),
+  canvas: null, data: null, analyser: null, lo: new Float32Array(SPEC.bands), hi: new Float32Array(SPEC.bands),
+  level: new Float32Array(SPEC.bands).fill(SPEC.floor), peak: new Float32Array(SPEC.bands).fill(SPEC.floor),
+  colors: null, dirty: true, active: false, last: 0,
+};
+const specResize = window.ResizeObserver ? new ResizeObserver(() => { S.spec.dirty = true; }) : null;
+new MutationObserver(() => { S.spec.colors = null; S.spec.dirty = true; }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+function buildSpectrum() {                                   // returns { btn, strip } for renderOrigRow()
+  const sp = S.spec, canvas = h('canvas', { role: 'img', 'aria-label': 'Spectrum of what is playing, 20 Hz to 20 kHz' });
+  const strip = h('div', { class: 'spectrum', id: 'spectrum' }, canvas, h('span', { class: 'spectrum-label', id: 'spectrumLabel' }));
+  const btn = h('button', { class: 'btn sm', type: 'button', id: 'spectrumBtn', text: 'Spectrum', title: 'Show or hide the spectrum analyser', onclick: () => {
+    sp.on = !sp.on;
+    try { localStorage.setItem('stemlab.spectrum', sp.on ? '1' : '0'); } catch (e) { /* ignore */ }
+    show();
+  } });
+  const show = () => {
+    strip.hidden = !sp.on; btn.classList.toggle('on', sp.on); btn.setAttribute('aria-pressed', String(sp.on));
+    sp.level.fill(SPEC.floor); sp.peak.fill(SPEC.floor); sp.active = false; sp.dirty = true;
+  };
+  sp.canvas = canvas;
+  if (specResize) { specResize.disconnect(); specResize.observe(canvas); }
+  show();
+  return { btn, strip };
+}
+function updateSpectrumLabel() {
+  const el = $('spectrumLabel'); if (!el) return;
+  const hasStems = Object.keys(S.gains || {}).some((k) => k !== 'original');
+  let text = 'Original';
+  if (hasStems && !(S.ab === 'orig' && S.hasOrig !== false)) {
+    const solo = Object.values(S.ui).filter((u) => !u.isOrig && u.solo && (!u.parent || playsAsPart(u))).map((u) => u.label);
+    text = solo.length ? 'Solo: ' + solo.join(' + ') : 'Stems mix';
+  }
+  el.textContent = text;
+}
+function specBands(an) {                                      // FFT bin range of each log-spaced band
+  const sp = S.spec, perHz = an.fftSize / an.context.sampleRate, ratio = SPEC.fmax / SPEC.fmin;
+  sp.analyser = an; sp.data = new Float32Array(an.frequencyBinCount);
+  for (let i = 0; i < SPEC.bands; i++) {
+    sp.lo[i] = SPEC.fmin * Math.pow(ratio, i / SPEC.bands) * perHz;
+    sp.hi[i] = SPEC.fmin * Math.pow(ratio, (i + 1) / SPEC.bands) * perHz;
+  }
+}
+function specValue(i) {
+  const sp = S.spec, d = sp.data, top = d.length - 1, at = (k) => Math.max(SPEC.floor, d[Math.min(k, top)]);
+  const a = Math.ceil(sp.lo[i]), b = Math.floor(sp.hi[i]);
+  if (b <= a) {                                               // band narrower than the FFT bins (bass): interpolate
+    const x = Math.sqrt(sp.lo[i] * sp.hi[i]), k = Math.floor(x);
+    return at(k) + (at(k + 1) - at(k)) * (x - k);
+  }
+  let max = SPEC.floor;
+  for (let k = a; k <= b; k++) max = Math.max(max, at(k));
+  return max;
+}
+function drawSpectrum(now) {
+  const sp = S.spec, cv = sp.canvas, dt = clamp((now - sp.last) / 1000, 0, 0.1);
+  sp.last = now;
+  if (!sp.on || !cv || !cv.isConnected) return;
+  const an = S.analyser, live = !!(S.playing && an && S.ctx.state === 'running');
+  if (!live && !sp.active && !sp.dirty) return;              // idle: nothing moves, nothing to redraw
+  const w = cv.clientWidth, ht = cv.clientHeight;
+  if (!w || !ht) return;
+  if (live) { if (sp.analyser !== an) specBands(an); an.getFloatFrequencyData(sp.data); }
+  let active = false;
+  for (let i = 0; i < SPEC.bands; i++) {
+    sp.level[i] = Math.max(live ? specValue(i) : SPEC.floor, sp.level[i] - SPEC.fall * dt);
+    sp.peak[i] = Math.max(sp.level[i], sp.peak[i] - SPEC.peakFall * dt);
+    if (sp.peak[i] > SPEC.floor) active = true;
+  }
+  sp.active = active; sp.dirty = false;
+
+  const dpr = window.devicePixelRatio || 1, pw = Math.round(w * dpr), ph = Math.round(ht * dpr);
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+  const c = cv.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, ht);
+  const col = sp.colors || (sp.colors = { fill: stemColor('original'), line: cssVar('--text'), grid: cssVar('--line'), text: cssVar('--text-2'), font: cssVar('--fs-xs') + ' ' + cssVar('--font') });
+
+  const marks = [[100, '100'], [1000, '1k'], [10000, '10k']].map(([f, label]) => [Math.round(w * Math.log(f / SPEC.fmin) / Math.log(SPEC.fmax / SPEC.fmin)), label]);
+  c.fillStyle = col.grid;
+  marks.forEach(([x]) => c.fillRect(x, 0, 1, ht));
+
+  if (active) {
+    const trace = (vals) => {
+      const y = (db) => ht - clamp((db - SPEC.floor) / (SPEC.ceil - SPEC.floor), 0, 1) * (ht - 2);
+      c.beginPath(); c.moveTo(0, y(vals[0]));
+      for (let i = 0; i < SPEC.bands; i++) c.lineTo((i + 0.5) / SPEC.bands * w, y(vals[i]));
+      c.lineTo(w, y(vals[SPEC.bands - 1]));
+    };
+    c.lineJoin = 'round'; c.lineWidth = 1;
+    trace(sp.level); c.lineTo(w, ht); c.lineTo(0, ht); c.closePath();
+    c.globalAlpha = 0.4; c.fillStyle = col.fill; c.fill();
+    c.globalAlpha = 0.85; c.strokeStyle = col.line; trace(sp.level); c.stroke();
+    c.globalAlpha = 0.8; c.strokeStyle = col.fill; trace(sp.peak); c.stroke();
+    c.globalAlpha = 1;
+  }
+  c.font = col.font; c.textBaseline = 'bottom'; c.textAlign = 'left'; c.fillStyle = col.text;   // on top, so the curve never hides them
+  marks.forEach(([x, label]) => c.fillText(label, x + 4, ht - 2));
+}
+
 /* ---------------------------------------------------------------- live display */
 function liveNotes(events, t) {
   const out = [];
@@ -1590,7 +1699,8 @@ function updatePlayheads(t) {
     }
   }
 }
-function frame() {
+function frame(now) {
+  drawSpectrum(now);
   if (S.info || S.origFor) {
     const t = pos();
     if (S.playing && t >= S.duration) stopPlayback();
