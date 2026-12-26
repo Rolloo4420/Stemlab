@@ -95,6 +95,7 @@ TEMPO_RELATIVES = (1.0, 2 / 3, 1.5, 0.5, 2.0, 0.75, 4 / 3)
 TEMPO_SUPPORT = ((1, 1.0), (2, 1.0), (4, 2.0), (8, 1.0))   # (beats, weight): the bar counts most
 TEMPO_PRIOR_BPM, TEMPO_PRIOR_OCTAVES = 115.0, 1.2
 TEMPO_KEEP = 1.2            # another candidate must score this much better than the first reading to replace it
+TEMPO_KEEP_AGREED = 1.1     # ... or this much when the beat tracker, a second opinion, is within 4 % of that candidate
 
 
 def choose_tempo(oenv: np.ndarray, beat_bpm: float) -> float:
@@ -135,7 +136,8 @@ def choose_tempo(oenv: np.ndarray, beat_bpm: float) -> float:
 
     scores = [score(c) for c in cands]
     best = int(np.argmax(scores))
-    return cands[best] if scores[best] > TEMPO_KEEP * scores[0] else first
+    keep = TEMPO_KEEP_AGREED if abs(cands[best] / base - 1) < 0.04 else TEMPO_KEEP
+    return cands[best] if scores[best] > keep * scores[0] else first
 
 
 def grid_phase(oenv: np.ndarray, bpm: float) -> float:

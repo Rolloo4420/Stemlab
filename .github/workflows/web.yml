@@ -1,0 +1,101 @@
+# Builds the browser version from a clean cache and runs its end-to-end test in the browsers it has to work in.
+# The numbers go to the log: time per stage, cores used, results and page errors.
+name: Web app
+on:
+  push:
+    branches: [web-app]
+    paths: ['web/**', 'app/**', '.github/workflows/web.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405   # v6.2.0
+        with: { python-version: '3.13' }
+      - name: Build the site
+        run: |
+          pip install -q torch==2.16.0 numpy==2.5.5 scipy==1.18.1 onnx==1.24.0
+          python web/build.py
+          pip install -q librosa==1.1.0
+          python web/test/fastlib_check.py
+          python web/test/pitch_check.py
+          mkdir site-test
+          node web/test/synth.js 20 site-test/synth20.wav
+          node web/test/synth.js 300 site-test/synth300.wav
+          # the same song as a 24-bit 48 kHz WAV, FLAC and MP3: exports have to come back like the source
+          command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; }
+          ffmpeg -v error -i site-test/synth20.wav -ar 48000 -c:a pcm_s24le site-test/like48.wav
+          ffmpeg -v error -i site-test/like48.wav -c:a flac -sample_fmt s32 site-test/like48.flac
+          ffmpeg -v error -i site-test/synth20.wav -c:a libmp3lame -b:a 128k site-test/like.mp3
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f   # v6.0.0
+        with:
+          name: site
+          path: |
+            web/dist
+            site-test
+          include-hidden-files: true
+          retention-days: 3
+
+  browsers:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53   # v6.0.0
+        with: { name: site }
+      - name: Playwright and ${{ matrix.browser }}
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps ${{ matrix.browser }}
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+          # runners have no sound card, and without one an audio clock does not run: give them a silent one
+          sudo apt-get install -y -qq pulseaudio pulseaudio-utils > /dev/null
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=silent
+          nproc; lscpu | grep -E 'Model name|Thread'; free -g
+      - name: 20 s song
+        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=${{ matrix.browser }}
+      - name: Export like the source (24-bit 48 kHz WAV and FLAC, 128k MP3)
+        if: ${{ !cancelled() }}
+        run: |
+          for f in like48.wav like48.flac like.mp3; do
+            node web/test/e2e.js site-test/$f "$RUNNER_TEMP/like_${f//./_}" --browser=${{ matrix.browser }} --quick --no-extras --like-source
+          done
+      - name: Basic Pitch notes
+        if: ${{ !cancelled() }}
+        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/bp" --browser=${{ matrix.browser }} --quick --no-extras --notes=bp
+      - name: High quality (168 MB model)
+        if: ${{ !cancelled() && matrix.browser != 'webkit' }}
+        run: node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/high" --browser=${{ matrix.browser }} --high --no-extras
+      - name: 5 min song
+        if: ${{ !cancelled() && matrix.browser != 'webkit' }}
+        run: node web/test/e2e.js site-test/synth300.wav "$RUNNER_TEMP/out300" --browser=${{ matrix.browser }} --no-extras
+
+  edge:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10   # v6.0.3
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53   # v6.0.0
+        with: { name: site }
+      - name: 20 s song in Edge
+        shell: bash
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules"
+          node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/out20" --browser=msedge
+          node web/test/e2e.js site-test/synth20.wav "$RUNNER_TEMP/bp" --browser=msedge --quick --no-extras --notes=bp

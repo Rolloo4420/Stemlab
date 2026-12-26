@@ -12,3 +12,5 @@ dist/
 .DS_Store
 app/models/scnet/
 build/
+web/.cache/
+web/dist/

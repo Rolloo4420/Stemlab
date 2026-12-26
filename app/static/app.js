@@ -487,6 +487,7 @@ function showStems(job) {
   bindTimeline($('chordStrip'));
   loadAudio(S.info);
   buildExportList();
+  document.querySelector(`input[name=exFmt][value=${songFormat().own}]`).checked = true;     // a choice by hand lasts for that song
   $('exportBtn').disabled = false;
   const q = new URLSearchParams(location.search);       // ?open=1 expands notes, ?overlay=melody enlarges a piano
   if (q.get('open')) document.querySelectorAll('.stem .acc-btn').forEach((b) => { if (!b.classList.contains('acc-open')) b.click(); });
@@ -774,6 +775,19 @@ function dragHandle(url, fname, tip) {
   });
   return el;
 }
+/* the song's own format: what exports start with and what the download buttons give (jobs made before: WAV) */
+function songFormat() {
+  const f = (S.info && S.info.audio_format) || { bits: 24, channels: 2 };
+  const own = f.container || 'wav', rate = (fmt) => (fmt !== 'mp3' && own !== 'mp3' && f.rate) || 44100;
+  const avg = f.kbps || (f.bytes && f.frames ? f.bytes * 8 * f.rate / f.frames / 1000 : 256);
+  const kbps = [256, 224, 192, 160, 128, 112, 96, 80, 64, 56, 48, 40].find((r) => r <= avg + 0.1) || 32;       // app/audiofmt.py mp3_kbps
+  return { ...f, own, kbps, rate };
+}
+function downloadButton(sid, what) {
+  const f = songFormat(), name = f.own.toUpperCase();
+  return h('a', { class: 'btn sm stem-dl', href: `/api/jobs/${S.jobId}/stems/${sid}/download`, download: '', text: name,
+    title: `Download this ${what} as ${name}` + (f.own === 'mp3' ? ` (${f.kbps} kbps), like your song` : `, ${f.bits}-bit at ${f.rate(f.own) / 1000} kHz, like your song`) });
+}
 function renderStems(info) {
   const box = $('stems'); box.textContent = '';
   info.stems.forEach((st) => {
@@ -788,7 +802,7 @@ function renderStems(info) {
     ui.canvas = canvas;
 
     const { muteB, soloB, vol } = muteSoloVol(st, ui);
-    const dl = h('a', { class: 'btn sm', href: `/api/jobs/${S.jobId}/stems/${st.id}.wav`, download: '', text: 'WAV', title: 'Download this stem as a WAV, same quality as your song' });
+    const dl = downloadButton(st.id, 'stem');
     const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
     const fname = dragName(st.index, st.label, trackName);
     const handle = dragHandle(`/api/jobs/${S.jobId}/stems/${st.id}.wav`, fname, 'Drag this stem out of the browser into Finder / Explorer / the desktop, or try dropping it onto an Ableton track. It is the full-length original stem (no start offset, no transpose) - use Export for those. Dropping straight into Ableton may not work in every browser.');
@@ -911,7 +925,7 @@ function buildKidRow(sb, parent) {
   const url = `/api/jobs/${S.jobId}/stems/${sb.id}.wav`;
   const trackName = ((recentList.find((j) => j.id === S.jobId) || {}).name) || 'track';
   const ctrls = h('div', { class: 'ctrls' }, S.desktop ? null : dragHandle(url, dragName(parent.index, parent.label + ' ' + sb.label, trackName), 'Drag this part out as a WAV file'), muteB, soloB, vol,
-    h('a', { class: 'btn sm', href: url, download: '', text: 'WAV', title: 'Download this part as a WAV, same quality as your song' }));
+    downloadButton(sb.id, 'part'));
   const name = h('div', { class: 'stem-name' }, h('span', { class: 'dot' }), h('span', { class: 'nm', text: sb.label }));
   const level = h('div', { class: 'level num' }, h('div', { class: 'level-bar' }, h('i', { style: `width:${Math.round(clamp((sb.rms_db + 60) / 60, 0, 1) * 100)}%` })), h('span', { text: sb.rms_db + ' dBFS' }));
   return h('div', { class: 'stem kid', 'data-stem': sb.id, style: '--c:var(--stem-' + parent.id + ')' }, h('div', { class: 'stem-head' }, name, level, h('span', { class: 'spacer' }), ctrls), wave);
@@ -1422,6 +1436,7 @@ function wrapPos(u) {
 }
 function pos() { return S.playing && S.ctx ? wrapPos(S.anchorPos + (S.ctx.currentTime - S.anchorCtx) * S.rate) : S.offset; }
 function startAt(off) {
+  off = Math.max(0, off);                              // pos() is a little early just after a start: start() refuses a negative offset
   stopSources();
   const ids = Object.keys(S.buffers);
   if (!ids.length) return;
@@ -1613,13 +1628,24 @@ function exportSample() {
   const track = (recentList.find((j) => j.id === S.jobId) || {}).name || 'Track';
   return ['01 Drums', track, bpm ? bpm + 'bpm' : null, key || null].filter(Boolean).join(' - ') + '.' + document.querySelector('input[name=exFmt]:checked').value;
 }
+/* Format choices and the size line. An option larger than the upload says so: a bigger file never sounds better. */
 function updateExportSize() {
-  const f = (S.info && S.info.audio_format) || { bits: 24, channels: 2 };
-  $('exFmtWav').textContent = `WAV, same quality as your song (${f.bits}-bit ${f.channels === 1 ? 'mono' : 'stereo'}, 44.1 kHz)`;
-  const n = exStemIds().length, dur = S.duration || 0, fmt = document.querySelector('input[name=exFmt]:checked').value;
-  const wav = n * dur * 44100 * f.channels * f.bits / 8, size = fmt === 'mp3' ? n * dur * 32000 : wav;
+  const f = songFormat(), n = exStemIds().length, dur = S.duration || 0, fmt = document.querySelector('input[name=exFmt]:checked').value;
+  const shape = (out) => `${f.bits}-bit ${f.channels === 1 ? 'mono' : 'stereo'}, ${f.rate(out) / 1000} kHz`;
+  const bytes = (out) => (out === 'mp3' ? dur * f.kbps * 125 : dur * f.rate(out) * f.channels * f.bits / 8);       // FLAC: at most
   const mb = (b) => (b < 1e7 ? (b / 1e6).toFixed(1) : Math.round(b / 1e6)) + ' MB';
-  $('exSize').textContent = !n || !dur ? '' : fmt === 'flac' ? `Audio: smaller than ${mb(wav)}, how much depends on the sound` : `Audio: about ${mb(size)} for ${n} file${n > 1 ? 's' : ''}`;
+  const file = (recentList.find((j) => j.id === S.jobId) || {}).filename || '';
+  const song = /\.\w+$/.test(file) ? file.split('.').pop().toUpperCase() : 'song';           // "your MP3", "your M4A" ...
+  const bigger = (out) => !!f.bytes && dur > 0 && bytes(out) > f.bytes * 1.01;
+  $('exFmtWav').textContent = f.own !== 'wav' ? `WAV (bigger than your ${song}, no better quality)`
+    : bigger('wav') ? `WAV (${shape('wav')}), bigger than your song` : `WAV, same quality as your song (${shape('wav')})`;
+  $('exFmtFlac').textContent = f.own === 'flac' ? `FLAC, same as your song (${shape('flac')})`
+    : f.own === 'mp3' ? `FLAC (bigger than your ${song}, no better quality)` : 'FLAC, same sound, smaller file';
+  $('exFmtMp3').textContent = `MP3 · ${f.kbps} kbps` + (f.own === 'mp3' ? ', same as your song' : ', smaller, some quality lost');
+  $('exRate').textContent = fmt !== 'mp3' && f.rate(fmt) > 44100
+    ? `Stems are separated at 44.1 kHz, so this ${f.rate(fmt) / 1000} kHz file has nothing above 22 kHz.` : '';
+  const each = bytes(fmt);
+  $('exSize').textContent = !n || !dur ? '' : (fmt === 'flac' ? `Each stem under ${mb(each)}, usually far less` : `Each stem about ${mb(each)}, ${mb(each * n)} for ${n}`) + (f.bytes ? ` · your song: ${mb(f.bytes)}` : '');
 }
 function updateExportDest() {
   updateExportSize();

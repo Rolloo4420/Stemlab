@@ -620,6 +620,32 @@ def get_stem(job_id: str, name: str):
     return FileResponse(p, media_type="audio/wav", filename=f"{track}_{sid}.wav")
 
 
+MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg"}
+
+
+@app.get("/api/jobs/{job_id}/stems/{sid}/download")
+def download_stem(job_id: str, sid: str):
+    """One stem or part as the user keeps it: in the song's own format (/stems/{sid}.wav is the 44.1 kHz playback file).
+    No start offset, no transpose."""
+    d = _job_dir(job_id)
+    sid = _stem_id(sid, allow_sub=True)
+    if not _stem_path(d, sid).exists():
+        raise HTTPException(404, "Stem not ready")
+    fmt = audiofmt.default_format(audiofmt.job_format(d))
+    track = _load_job(job_id).get("name", "track")
+    work = Path(tempfile.mkdtemp(prefix="stemlab_export_"))
+    try:
+        f = _export_stem_file(d, sid, fmt, 0, work)
+    except HTTPException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    except Exception as e:
+        shutil.rmtree(work, ignore_errors=True)
+        raise HTTPException(500, f"Export failed: {e}")
+    return FileResponse(f, media_type=MEDIA_TYPES[fmt], filename=f"{track}_{sid}.{fmt}",
+                        background=BackgroundTask(shutil.rmtree, work, True))
+
+
 # ---- "Split drums" / "Split vocals": on demand only, own worker process, progress + cancel, cached on disk ------------
 SPLITS: dict = {}            # (job_id, part) -> {"status": running|done|error|cancelled, "progress", "stage", "method", ...}
 SPLIT_LOCK = threading.Lock()
@@ -781,13 +807,14 @@ def np_profile(pc: int, minor: bool):
 
 
 def _shift_start(y, sr: int, offset_s: float):
-    """Make `offset_s` the new time zero: trim that much from the start (positive) or pad silence (negative)."""
+    """Make `offset_s` the new time zero: trim that much from the start (positive) or pad silence (negative, cutting as
+    much from the end so that the file does not grow)."""
     import numpy as np
     n = int(round(offset_s * sr))
     if n > 0:
         return y[n:]
     if n < 0:
-        return np.concatenate([np.zeros((-n, y.shape[1]), dtype=y.dtype), y], axis=0)
+        return np.concatenate([np.zeros((-n, y.shape[1]), dtype=y.dtype), y], axis=0)[:len(y)]
     return y
 
 
@@ -820,33 +847,89 @@ def _export_ctx(d: Path, transpose: int, start_downbeat: bool, quantize: str, qu
 EXPORT_FORMATS = ("wav", "flac", "mp3")
 
 
+def _release(path: Path) -> None:
+    """A stem file was only needed for a moment (the web version holds it in memory until then)."""
+
+
+def _export_gain(d: Path, rate: int) -> float:
+    """Resampling can overshoot full scale. One gain for every stem and part of the job (so that they still add up),
+    below 1 only if a peak would exceed 1.0; the same whichever files are asked for, so it is measured over all of them
+    and remembered. 44.1 kHz exports copy the stored samples: always 1."""
+    if rate == audiofmt.SR:
+        return 1.0
+    try:
+        info = read_json(d / "stems.json")
+        rows = info.get("stems", []) + info.get("sub_stems", [])
+    except Exception:
+        rows = [{"id": s} for s in STEM_IDS]
+    sig = json.dumps([rate] + [[r["id"], r.get("rms_db")] for r in rows])     # a new split changes it
+    cache = d / "export_gain.json"
+    try:
+        seen = read_json(cache)
+        if seen["sig"] == sig:
+            return float(seen["gain"])
+    except Exception:
+        pass
+    peak = 0.0
+    for r in rows:
+        p = _stem_path(d, r["id"])
+        if p.exists():
+            peak = max(peak, audiofmt.resampled_peak(p, rate))
+            _release(p)
+    gain = 0.9999 / peak if peak > 1.0 else 1.0
+    write_json(cache, {"sig": sig, "gain": gain})
+    return gain
+
+
 def _export_stem_file(d: Path, sid: str, fmt: str, n: int, work: Path, offset_s: float = 0.0) -> Path:
     """Source wav for a stem, transposed if requested (drums and drum parts are never pitch-shifted; stereo-coherent
     shift, level matched), moved so the first downbeat is at 0 if requested, as FLAC / MP3 if requested. Always in the
-    job's own bit depth and channel count; without a transpose the samples are copied untouched."""
+    job's own bit depth and channel count. WAV / FLAC are at the upload's own sample rate and length; at 44.1 kHz and
+    without a transpose the samples are copied untouched."""
+    job_fmt = audiofmt.job_format(d)
+    rate = audiofmt.export_rate(job_fmt, fmt)
+    gain = _export_gain(d, rate)
     src = _stem_path(d, sid)
     if not src.exists():
         raise HTTPException(404, f"Stem {sid} not ready")
     wav = src
     shift = bool(n and sid != "drums" and separation.SUB_PARENT.get(sid) != "drums")
+    y = None
     if shift:
         import soundfile as sf
         y, sr = sf.read(str(src), dtype="float32", always_2d=True)
         y = pitch.pitch_shift_stereo(y, sr, n)
+    if rate != audiofmt.SR:                                  # straight from the stored stem to the file, one conversion
+        out = work / f"{sid}.{fmt}"
+        if y is not None:
+            peak = audiofmt.resampled_peak(y, rate)          # a transposed stem can peak higher than the stored ones
+            gain = min(gain, 0.9999 / peak) if peak * gain > 1.0 else gain
+        audiofmt.convert(src if y is None else y, out, job_fmt, rate, job_fmt["frames"], gain, int(round(offset_s * rate)))
+        if fmt == "flac":
+            audiofmt.fit_flac(out, job_fmt)
+        return out
+    if y is not None:
         if offset_s:
             y = _shift_start(y, sr, offset_s)
         wav = work / f"{sid}_t.wav"
-        audiofmt.write_wav(wav, y.T, audiofmt.job_format(d))
+        audiofmt.write_wav(wav, y.T, job_fmt)
     elif offset_s:
         wav = work / f"{sid}_t.wav"
         audiofmt.copy_audio(src, wav, offset_s)
     if fmt == "mp3":
         out = work / f"{sid}.mp3"
-        media.encode_mp3(wav, out)
+        kbps = audiofmt.mp3_kbps(job_fmt)
+        media.encode_mp3(wav, out, f"{kbps}k", tag=False)          # no ID3 tag: a stem stays no larger than the upload
+        # an upload with no spare bytes (no tags, no header frame) can be a frame or two shorter than any encode of the
+        # same audio: then one bitrate down, so that no stem is ever larger than the song
+        lower = [r for r in audiofmt.MP3_RATES if r < kbps]
+        while lower and job_fmt.get("bytes") and out.stat().st_size > job_fmt["bytes"]:
+            media.encode_mp3(wav, out, f"{lower.pop()}k", tag=False)
         return out
     if fmt == "flac":
         out = work / f"{sid}.flac"
         audiofmt.copy_audio(wav, out)
+        audiofmt.fit_flac(out, job_fmt)
         return out
     return wav
 
@@ -874,7 +957,7 @@ def _export_report(ctx: dict, transpose: int) -> dict:
     rep["export_alignment"] = {"start_on_first_downbeat": bool(ctx["offset"]), "start_offset_s": round(ctx["offset"], 4),
                                "working_bpm": ctx["bpm"], "quantize": ctx["quant"], "quantize_strength": ctx["strength"],
                                "note": "All stems and MIDI were shifted by start_offset_s (positive = trimmed, negative = padded "
-                                       "with silence) so bar 1 beat 1 is at 0:00." if ctx["offset"] else
+                                       "with silence, cutting as much from the end) so bar 1 beat 1 is at 0:00." if ctx["offset"] else
                                        "Stems and MIDI keep the original timeline (no start offset)."}
     return rep
 
