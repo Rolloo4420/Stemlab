@@ -164,13 +164,17 @@
 
     <div class="panel harmony" id="harmony">
       <div class="card">
-        <div class="lbl">Scale notes <span id="scaleNotes" class="scale-notes"></span></div>
+        <div class="lbl">Scale notes <span id="scaleNotes" class="scale-notes"></span><span id="chordKeysLbl" class="chord-keys" hidden></span></div>
         <div id="scalePiano" class="mini-piano"></div>
         <div class="lbl energy-lbl">Compatible keys <span class="hint">(mix-friendly)</span></div>
         <div class="chips" id="compatChips"></div>
       </div>
       <div class="card">
-        <div class="lbl">Chord progression</div>
+        <div class="chord-head">
+          <div class="lbl">Chord progression</div>
+          <div class="chord-sound"><span class="sub">Chord sound</span><div id="chordSoundSeg" class="small" role="tablist" aria-label="Chord sound"></div>
+            <input type="range" id="chordVol" min="0" max="1" step="0.01" value="0.6" aria-label="Chord volume"></div>
+        </div>
         <div id="chordProg" class="chord-prog">Analyzing…</div>
         <div id="chordStrip" class="chord-strip tl" title="Click = seek · drag = loop region"></div>
         <div class="chord-actions"><a id="chordMidi" class="btn sm" href="#" hidden download>Chords MIDI</a>
