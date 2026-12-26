@@ -14,9 +14,9 @@
     document.documentElement.setAttribute('data-theme', t);
   })();
 </script>
-<link rel="stylesheet" href="static/tokens.css?v=85fee3a896">
-<link rel="stylesheet" href="static/app.css?v=85fee3a896">
-<link rel="stylesheet" href="web.css?v=85fee3a896">
+<link rel="stylesheet" href="static/tokens.css?v=3eca717b46">
+<link rel="stylesheet" href="static/app.css?v=3eca717b46">
+<link rel="stylesheet" href="web.css?v=3eca717b46">
 </head>
 <body>
 <header class="top glass">
@@ -165,13 +165,17 @@
 
     <div class="panel harmony" id="harmony">
       <div class="card">
-        <div class="lbl">Scale notes <span id="scaleNotes" class="scale-notes"></span></div>
+        <div class="lbl">Scale notes <span id="scaleNotes" class="scale-notes"></span><span id="chordKeysLbl" class="chord-keys" hidden></span></div>
         <div id="scalePiano" class="mini-piano"></div>
         <div class="lbl energy-lbl">Compatible keys <span class="hint">(mix-friendly)</span></div>
         <div class="chips" id="compatChips"></div>
       </div>
       <div class="card">
-        <div class="lbl">Chord progression</div>
+        <div class="chord-head">
+          <div class="lbl">Chord progression</div>
+          <div class="chord-sound"><span class="sub">Chord sound</span><div id="chordSoundSeg" class="small" role="tablist" aria-label="Chord sound"></div>
+            <input type="range" id="chordVol" min="0" max="1" step="0.01" value="0.6" aria-label="Chord volume"></div>
+        </div>
         <div id="chordProg" class="chord-prog">Analyzing…</div>
         <div id="chordStrip" class="chord-strip tl" title="Click = seek · drag = loop region"></div>
         <div class="chord-actions"><a id="chordMidi" class="btn sm" href="#" hidden download>Chords MIDI</a>
@@ -307,10 +311,10 @@
 <div id="tip" class="t-tt" role="tooltip"><span class="t-tt-text"></span></div>
 
 <script>window.STEMLAB_WEB = {"model": {"file": "model/scnet.bin", "size": 46583416, "sha256": "b560e7bbad3542698cc0ade251bedad909322715380fad8cb82af437bc0f81b8"}, "packages": ["numpy", "scipy", "pycparser", "cffi", "soundfile", "soxr", "decorator", "joblib", "lazy-loader", "msgpack", "typing-extensions", "platformdirs", "packaging", "pooch-1.9.0-py3-none-any.whl", "mido-1.3.3-py3-none-any.whl", "librosa-1.1.0-py3-none-any.whl"], "firstVisitMB": 95, "models": {"high": {"size": 168348616, "parts": [{"file": "model/scnet_large.bin.0", "size": 90000000, "sha256": "99aff76fffd3a1d2ac964101885b0c04e217231b8ad76a4bcded4943fad72b13"}, {"file": "model/scnet_large.bin.1", "size": 78348616, "sha256": "efc3a1b25f5b1dc47e7a3e3cf4db17c82f21d383d50b967aa2e191f380254859"}]}, "drumsep": null}};</script>
-<script src="library.js?v=85fee3a896"></script>
-<script src="drumsplit.js?v=85fee3a896"></script>
-<script src="web.js?v=85fee3a896"></script>
-<script src="static/piano.js?v=85fee3a896"></script>
-<script src="static/app.js?v=85fee3a896"></script>
+<script src="library.js?v=3eca717b46"></script>
+<script src="drumsplit.js?v=3eca717b46"></script>
+<script src="web.js?v=3eca717b46"></script>
+<script src="static/piano.js?v=3eca717b46"></script>
+<script src="static/app.js?v=3eca717b46"></script>
 </body>
 </html>

@@ -342,6 +342,7 @@ function showWarnings(list) {
 const HERO = ['tileScale', 'tileBpm', 'tileKey', 'tileCam', 'tileEnergy', 'tileChord'];
 function reveal(id) { $(id).classList.add('is-revealed'); const sk = $(id).querySelector('.t-skel-skeleton'); if (sk) setTimeout(() => sk.classList.remove('is-pulsing'), 500); }
 function resetResults() {
+  stopChord(); S.lastAudition = null; $('chordKeysLbl').hidden = true; $('scalePiano').textContent = '';
   S.info = null; S.report = null; S.stemsRendered = false; S.loadingStems = false; S.buffers = {}; S.ui = {}; S.loop = { a: null, b: null, on: false };
   S.rendered = {}; S.offset = 0; S.prevStatus = null; $('stems').textContent = ''; $('origRow').textContent = ''; S.origBuf = null; S.origFor = null; S.hasOrig = null; S.duration = 0;
   S.view = { z: 1, start: 0 }; S.ab = 'stems'; if (S.abSeg) S.abSeg.set('stems'); $('zoomScroll').hidden = true; $('zoomVal').textContent = '1×'; $('results').hidden = true; $('transport').hidden = true;
@@ -484,7 +485,10 @@ function showStems(job) {
   $('results').hidden = false; $('emptyState').hidden = true; $('transport').hidden = false;
   $('timeTot').textContent = fmtTime(S.duration); $('timeCur').textContent = '0:00'; $('timeCur').dataset.v = '0:00';
   renderStems(S.info);
-  bindTimeline($('chordStrip'));
+  bindTimeline($('chordStrip'), (t) => {                 // a click (not a drag) while paused also sounds the chord
+    const segs = S.report && S.report.chords && S.report.chords.segments;
+    if (segs && !S.playing) auditionChord(segs.find((sg) => t >= sg.start && t < sg.end));
+  });
   loadAudio(S.info);
   buildExportList();
   document.querySelector(`input[name=exFmt][value=${songFormat().own}]`).checked = true;     // a choice by hand lasts for that song
@@ -566,9 +570,7 @@ function renderTempoKey(force) {
   if (sc && sc.parent_key && !['major', 'minor'].includes(sc.scale)) $('camSub').textContent = `Camelot of ${nn(sc.parent_key.name)} — the key whose notes ${nn(sc.name)} uses` + (sc.parent_key.exact ? '' : ' (closest)');
   const cc = $('compatChips'); cc.textContent = '';
   (k.compatible || []).forEach((c) => cc.append(h('span', { class: 'chip', title: c.relation }, h('b', { class: 'num', text: c.camelot }), ' ' + nn(c.name))));
-  const pw = {}; spcs.forEach((p, i) => { pw[p] = i === 0 ? 1 : 0.6; });
-  const box = $('scalePiano'); box.textContent = '';
-  Piano.create(box, { from: 48, to: 71, mode: 'pc', pcWeights: pw, color: keyColor('melody'), labels: 'used', height: 64, showScale: false });
+  drawScalePiano();
 }
 
 /* key menu: pick the key yourself (saved per job); everything key-dependent follows */
@@ -703,7 +705,8 @@ function nn_root(name) { const m = /^[A-G]#?/.exec(name)[0]; return ['C', 'C#', 
 function renderChords() {
   const ch = S.report && S.report.chords; if (!ch) return;
   if (!$('chordHelpBtn')) {
-    const pn = h('div', { class: 'help-legend', id: 'chordHelp', hidden: '' }, h('div', { text: 'Chord blocks follow the bars; numbers on top are bar numbers.' }));
+    const pn = h('div', { class: 'help-legend', id: 'chordHelp', hidden: '' }, h('div', { text: 'Chord blocks follow the bars; numbers on top are bar numbers.' }),
+      h('div', { text: 'Pause, then click a chord to hear it and see its keys on the Scale notes keyboard.' }));
     const bt = helpButton(pn, 'What the chord strip shows'); bt.id = 'chordHelpBtn';
     $('chordProg').after(bt, pn);
   }
@@ -725,7 +728,7 @@ function renderChords() {
   strip.append(h('div', { class: 'region' }), h('div', { class: 'playhead' }));
   const a = $('chordMidi');
   if (ch.midi) { a.hidden = false; a.href = `/api/jobs/${S.jobId}/midi/chord_progression.mid`; }
-  $('chordNote').textContent = 'Blocks follow the detected beat grid; bar numbers on top.';
+  $('chordNote').textContent = 'Pause, then click a chord to hear it. Blocks follow the beat grid; bar numbers on top.';
   reveal('tileChord');
   updateRegions(); updateChordLive(pos());
 }
@@ -746,6 +749,112 @@ function updateChordLive(t) {
   big.style.color = sg.chord === 'N' ? '' : chordColor(sg.chord).replace(/ \d+%\)$/, document.documentElement.getAttribute('data-theme') === 'light' ? ' 30%)' : ' 68%)');
   $('chordNext').textContent = nx ? 'next: ' + (nx.chord === 'N' ? '—' : nn(nx.chord)) : 'last chord';
 }
+
+/* ---------------------------------------------------------------- hear a chord (only while paused; its own output, never in the mix or exports) */
+const CHORD_SOUNDS = ['piano', 'pad', 'pluck'];
+S.chordSound = (() => { try { const v = localStorage.getItem('stemlab.chordsound'); return CHORD_SOUNDS.includes(v) ? v : 'piano'; } catch (e) { return 'piano'; } })();
+S.chordVol = (() => { try { const v = parseFloat(localStorage.getItem('stemlab.chordvol')); return v >= 0 && v <= 1 ? v : 0.6; } catch (e) { return 0.6; } })();
+function chordPcs(seg) {                                  // pitch classes, root first, then upwards
+  const root = nn_root(seg.chord), third = /^[A-G]#?m(?!aj)/.test(seg.chord) ? 3 : 4;
+  const pcs = seg.pcs && seg.pcs.length ? seg.pcs : [root, root + third, root + 7].map((p) => p % 12);
+  return [...new Set([root, ...pcs])].sort((a, b) => (a - root + 12) % 12 - (b - root + 12) % 12);
+}
+function chordContext() {
+  let ctx = S.ctx && S.ctx.state !== 'closed' ? S.ctx : S.chordCtx;
+  if (!ctx) ctx = S.chordCtx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  return ctx;
+}
+function stopChord() {
+  const c = S.chordNow; S.chordNow = null;
+  if (!c || c.ctx.state === 'closed') return;
+  const t = c.ctx.currentTime, g = c.out.gain;
+  g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + 0.03);
+  c.oscs.forEach((o) => { try { o.stop(t + 0.035); } catch (e) { /* already stopped */ } });
+}
+function playNote(c, midi, sound) {
+  const ctx = c.ctx, t = ctx.currentTime + 0.01, f = 440 * Math.pow(2, (midi - 69) / 12), peak = 0.18;
+  const env = ctx.createGain(); env.gain.setValueAtTime(0, t);
+  let into = env, end;
+  const osc = (type, cents, level) => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.value = f; o.detune.value = cents; g.gain.value = level;
+    o.connect(g); g.connect(into); c.oscs.push(o);
+    return o;
+  };
+  const filter = () => { const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.connect(env); into = lp; return lp; };
+  let oscs;
+  if (sound === 'pad') {
+    filter().frequency.value = 1400;
+    oscs = [osc('sawtooth', -7, 0.5), osc('sawtooth', 7, 0.5)];
+    env.gain.linearRampToValueAtTime(peak, t + 0.25); env.gain.setValueAtTime(peak, t + 1.85); env.gain.linearRampToValueAtTime(0, t + 2.45);
+    end = t + 2.5;
+  } else if (sound === 'pluck') {
+    const lp = filter();
+    lp.frequency.setValueAtTime(3000, t); lp.frequency.exponentialRampToValueAtTime(400, t + 0.35);
+    oscs = [osc('sawtooth', 0, 1)];
+    env.gain.linearRampToValueAtTime(peak, t + 0.005); env.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+    end = t + 0.55;
+  } else {
+    oscs = [osc('sine', -3, 0.7), osc('triangle', 3, 0.3)];
+    env.gain.linearRampToValueAtTime(peak, t + 0.005); env.gain.exponentialRampToValueAtTime(0.001, t + 1.8);
+    end = t + 1.85;
+  }
+  env.connect(c.out);
+  oscs.forEach((o) => { o.start(t); o.stop(end); });
+}
+function auditionChord(seg) {
+  if (S.playing || !seg || seg.chord === 'N') return;
+  const ctx = chordContext(), pcs = chordPcs(seg), root = pcs[0];
+  const voicing = [48 + root];
+  pcs.slice(1).forEach((p) => { const prev = voicing[voicing.length - 1]; voicing.push(prev + (p - prev % 12 + 12) % 12); });
+  const notes = S.chordSound === 'pluck' ? voicing : [36 + root, ...voicing];          // piano and pad get a soft bass root
+  stopChord();
+  const out = ctx.createGain(); out.gain.value = S.chordVol; out.connect(ctx.destination);
+  const c = S.chordNow = { ctx, out, oscs: [] };
+  notes.forEach((m) => playNote(c, m, S.chordSound));
+  S.chordPlays = (S.chordPlays || 0) + 1;
+  S.chordVoicing = notes;
+  S.lastAudition = seg;
+  showChordKeys(seg, voicing);
+}
+function hslHex(h, s, l) {
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, '0'); };
+  return '#' + f(0) + f(8) + f(4);
+}
+function showChordKeys(seg, voicing) {
+  const shown = voicing.filter((m) => m >= 48 && m <= 71), weights = {};
+  shown.forEach((m) => { weights[m] = 1; });
+  const box = $('scalePiano'); box.textContent = '';
+  Piano.create(box, { from: 48, to: 71, mode: 'exact', midiWeights: weights, color: hslHex((nn_root(seg.chord) * 30 + 200) % 360, 0.55, 0.6), labels: 'used', height: 64, showScale: false, live: shown });
+  const lbl = $('chordKeysLbl'); lbl.textContent = '';
+  lbl.append('Chord ', h('b', { text: nn(seg.chord) }), ' · ' + chordPcs(seg).map((p) => nn(KEY_TONICS[p])).join(' '));
+  lbl.hidden = false;
+}
+function drawScalePiano() {                               // the normal scale keyboard (also puts it back after a chord)
+  $('chordKeysLbl').hidden = true;
+  const box = $('scalePiano'); box.textContent = '';
+  const rep = S.report, k = rep && rep.key; if (!k) return;
+  const sc = rep.scale, spcs = sc ? sc.pcs : (k.scale_pcs || []);
+  const pw = {}; spcs.forEach((p, i) => { pw[p] = i === 0 ? 1 : 0.6; });
+  Piano.create(box, { from: 48, to: 71, mode: 'pc', pcWeights: pw, color: keyColor('melody'), labels: 'used', height: 64, showScale: false });
+}
+function clearChord() {
+  stopChord(); S.lastAudition = null;
+  if (!$('chordKeysLbl').hidden) drawScalePiano();
+}
+makeSeg($('chordSoundSeg'), [['piano', 'Piano'], ['pad', 'Pad'], ['pluck', 'Pluck']], S.chordSound, (v) => {
+  S.chordSound = v;
+  try { localStorage.setItem('stemlab.chordsound', v); } catch (e) { /* ignore */ }
+  if (!$('chordKeysLbl').hidden) auditionChord(S.lastAudition);       // hear the shown chord in the new sound
+});
+$('chordVol').value = S.chordVol;
+$('chordVol').addEventListener('input', (e) => {
+  S.chordVol = +e.target.value;
+  if (S.chordNow) S.chordNow.out.gain.value = S.chordVol;
+  try { localStorage.setItem('stemlab.chordvol', String(S.chordVol)); } catch (e2) { /* ignore */ }
+});
 
 /* ---------------------------------------------------------------- stem rows */
 const CHEVRON = () => h('span', { class: 't-acc-chevron', 'aria-hidden': 'true' }, (() => {
@@ -1239,7 +1348,9 @@ function updateRegions() {
 $('loopBtn').addEventListener('click', () => { S.loop.on = !S.loop.on; updateLoopUi(); });
 $('loopClear').addEventListener('click', () => { S.loop = { a: null, b: null, on: false }; updateLoopUi(); });
 
-function bindTimeline(el) {
+function bindTimeline(el, onClick) {
+  if (el.dataset.bound) return;                           // the chord strip stays in the page from song to song
+  el.dataset.bound = '1';
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !S.duration) return;
     const r = el.getBoundingClientRect(), x0 = e.clientX;
@@ -1253,7 +1364,10 @@ function bindTimeline(el) {
     const move = (ev) => { if (!dragging && Math.abs(ev.clientX - x0) > 5) dragging = true; if (dragging) draft(ev); };
     const up = (ev) => {
       el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
-      if (!dragging) seek(tAt(ev.clientX));
+      if (!dragging) {
+        seek(tAt(ev.clientX));
+        if (onClick && ev.type === 'pointerup') onClick(tAt(ev.clientX));
+      }
       else if (!setLoop(tAt(x0), tAt(ev.clientX))) updateRegions();
     };
     el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
@@ -1442,6 +1556,7 @@ function wrapPos(u) {
 }
 function pos() { return S.playing && S.ctx ? wrapPos(S.anchorPos + (S.ctx.currentTime - S.anchorCtx) * S.rate) : S.offset; }
 function startAt(off) {
+  clearChord();                                          // a chord never sounds over the song
   off = Math.max(0, off);                              // pos() is a little early just after a start: start() refuses a negative offset
   stopSources();
   const ids = Object.keys(S.buffers);
