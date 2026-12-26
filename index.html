@@ -19,6 +19,7 @@ h1{font-size:clamp(30px,5.2vw,52px);line-height:1.12;margin:0 0 14px;letter-spac
 .pitch{font-size:clamp(17px,2.2vw,21px);color:var(--text-2);max-width:700px;margin:0 auto 26px}
 .dl{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin:8px 0 10px}
 .btn{display:inline-flex;flex-direction:column;align-items:center;gap:2px;min-width:250px;padding:16px 26px;border-radius:14px;text-decoration:none;font-weight:700;font-size:19px;color:#04121c;background:linear-gradient(180deg,#6fd0ff,var(--accent-2));box-shadow:0 8px 26px rgba(76,195,255,.22);transition:transform .12s,box-shadow .12s}
+.btn.alt{color:var(--text);background:var(--surface-2);border:1px solid var(--line);box-shadow:none;font-size:17px}
 .btn small{font-weight:500;font-size:13px;opacity:.8}
 .btn:hover{transform:translateY(-2px);box-shadow:0 12px 30px rgba(76,195,255,.32)}
 .btn:focus-visible{outline:3px solid #fff;outline-offset:3px}
@@ -45,35 +46,42 @@ footer{border-top:1px solid var(--line);margin-top:56px;padding:26px 0 40px;colo
     <h1>Split any song into 8 stems.<br>See exactly what it plays.</h1>
     <p class="pitch">BPM, key, scale, chords and the notes of every stem - on your own laptop. Free, and nothing is ever uploaded.</p>
     <div class="dl">
-      <a class="btn" href="docs/downloads/StemLab-v1.4-windows.zip">Download for Windows<small>StemLab-v1.4-windows.zip</small></a>
-      <a class="btn" href="docs/downloads/StemLab-v1.4-mac.zip">Download for Mac<small>StemLab-v1.4-mac.zip</small></a>
+      <a class="btn" href="studio/">Open StemLab<small>In your browser, nothing to install</small></a>
     </div>
-    <p class="sub">Needs Windows 10/11 or macOS 11+, Python 3.12 (works everywhere; Intel Macs need 3.10–3.12; M1/M2 Macs on macOS 11 install their own Python automatically) and about 3 GB of space. <a href="docs/StemLab-Guide.pdf">Read the guide (PDF)</a></p>
-    <div class="shot"><img src="docs/screenshot.png" width="1280" height="900" alt="StemLab showing the detected scale, tempo, key, chord progression and a piano of the scale notes"></div>
+    <p class="sub">Use Chrome, Edge or Firefox on a Mac or Windows laptop. The first visit downloads about 95 MB. <a href="#install">Prefer to install it?</a></p>
+    <div class="shot"><img src="docs/screenshot.png" width="1280" height="1400" alt="StemLab showing the detected scale, tempo, key, chord progression and a piano of the scale notes"></div>
   </section>
 
   <h2>What you get</h2>
   <ul class="feat">
-    <li><strong>Always the same 8 stems</strong><span>Drums, Bass, Mid bass, Pad, Chords, Melody, Vocals and SFX as WAV in the same quality as your song (quiet ones are marked, not hidden). Fast mode aims to finish a track within 3 minutes. <em>Split drums</em> and <em>Split vocals</em> run only when you click them.</span></li>
+    <li><strong>Always the same 8 stems</strong><span>Drums, Bass, Mid bass, Pad, Chords, Melody, Vocals and SFX, in the same format and quality as your song (quiet ones are marked, not hidden). Fast mode aims to finish a track within 3 minutes. <em>Split drums</em> and <em>Split vocals</em> run only when you click them.</span></li>
     <li><strong>BPM, key, scale and chords</strong><span>Tempo with a beat grid, key with Camelot, the scale the track follows, and a bar-aligned chord strip.</span></li>
     <li><strong>Notes per stem, on a piano</strong><span>See which notes each part plays and which fit the key, so new parts you write match.</span></li>
     <li><strong>MIDI for every pitched stem</strong><span>Audio-to-MIDI for bass, pad, chords, melody and vocals, plus a chord-progression MIDI.</span></li>
     <li><strong>Ableton-ready exports</strong><span>Stems start at bar 1, named with BPM and key; transpose, quantize, export to a folder or an experimental .als project.</span></li>
-    <li><strong>Free, on your own laptop</strong><span>Windows and Mac. Everything runs locally and nothing is uploaded; models download once.</span></li>
+    <li><strong>Free, on your own laptop</strong><span>Windows and Mac. Everything runs locally and nothing is uploaded; the AI model downloads once.</span></li>
   </ul>
 
-  <h2>Install in 3 steps</h2>
+  <h2>How it works</h2>
   <ol class="steps">
-    <li><strong>Download</strong><br>Get the zip for your system above and unzip it. Install <a href="https://www.python.org/downloads/">Python 3.12</a> (3.10–3.14 also work on newer computers; Intel Macs need 3.10–3.12) if you don't have it. Never install Apple's "Command Line Developer Tools" for StemLab; press Stop if macOS offers them. On a Mac, then open Applications &gt; Python 3.x and double-click <b>Install Certificates.command</b>; open <code>setup.command</code> the first time with right-click &gt; Open.</li>
+    <li><strong>Open</strong><br>Click <a href="studio/">Open StemLab</a>.</li>
+    <li><strong>Drop in a song</strong><br>Press <b>Split &amp; analyze</b> and keep the tab open until it finishes.</li>
+    <li><strong>Export</strong><br>Each stem comes in your song's own format and sample rate.</li>
+  </ol>
+
+  <h2 id="install">Or install it (version 1.4)</h2>
+  <ol class="steps">
+    <li><strong>Download</strong><br>Get the zip for your system below and unzip it. Install <a href="https://www.python.org/downloads/">Python 3.12</a> (3.10–3.14 also work on newer computers; Intel Macs need 3.10–3.12) if you don't have it. Never install Apple's "Command Line Developer Tools" for StemLab; press Stop if macOS offers them. On a Mac, then open Applications &gt; Python 3.x and double-click <b>Install Certificates.command</b>; open <code>setup.command</code> the first time with right-click &gt; Open.</li>
     <li><strong>Set up once</strong><br>Windows: double-click <code>setup.bat</code>.<br>Mac: right-click <code>setup.command</code> &rarr; Open.</li>
     <li><strong>Start</strong><br>Double-click <code>StemLab.bat</code> (Windows) or <code>StemLab.command</code> (Mac), then drop in a song.</li>
   </ol>
 
   <div class="cta">
     <div class="dl">
-      <a class="btn" href="docs/downloads/StemLab-v1.4-windows.zip">Download for Windows<small>StemLab-v1.4-windows.zip</small></a>
-      <a class="btn" href="docs/downloads/StemLab-v1.4-mac.zip">Download for Mac<small>StemLab-v1.4-mac.zip</small></a>
+      <a class="btn alt" href="docs/downloads/StemLab-v1.4-windows.zip">Download for Windows<small>StemLab-v1.4-windows.zip</small></a>
+      <a class="btn alt" href="docs/downloads/StemLab-v1.4-mac.zip">Download for Mac<small>StemLab-v1.4-mac.zip</small></a>
     </div>
+    <p class="sub">Needs Windows 10/11 or macOS 11+, Python 3.12 (M1/M2 Macs on macOS 11 install their own Python automatically) and about 3 GB of space. <a href="docs/StemLab-Guide.pdf">Read the guide (PDF)</a></p>
   </div>
   <footer>
     <a href="docs/StemLab-Guide.pdf">Guide (PDF)</a> &middot; <a href="https://github.com/Rolloo4420/stemlab">Source on GitHub</a> &middot; <a href="https://github.com/Rolloo4420/stemlab/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>
